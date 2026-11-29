@@ -225,10 +225,58 @@ static void categories(sbuf_t *b, const char *tags)
     free(l.s);
 }
 
+/* ---------- UIDs and single-occurrence overrides ----------
+ *
+ * An override of one occurrence (RECURRENCE-ID) is an ordinary item with two
+ * fields, `series: <uid of the series>` and `recurrence-id: <the occurrence's
+ * original day>`; the series carries a skip for that day, so the model shows
+ * the override instead of the occurrence. Both travel under the series' UID. */
+
+static bool is_override(const item_t *it)
+{
+    char v[8];
+    return item_extra_get(it, "series", v, sizeof v);
+}
+
+/* the series item with this UID (overrides share it and are never matched) */
+static int find_by_uid(store_t *st, const char *uid)
+{
+    char u[512];
+    for (int i = 0; i < st->nitems; i++) {
+        if (is_override(&st->items[i])) continue;
+        item_uid(&st->items[i], u, sizeof u);
+        if (!strcmp(u, uid)) return i;
+    }
+    return -1;
+}
+
+/* the override of series `uid` for the occurrence on `day`, or -1 */
+static int find_override(store_t *st, const char *uid, daynum_t day)
+{
+    char s1[512], r[16];
+    daynum_t d;
+    for (int i = 0; i < st->nitems; i++) {
+        const item_t *x = &st->items[i];
+        if (item_extra_get(x, "series", s1, sizeof s1) && !strcmp(s1, uid) &&
+            item_extra_get(x, "recurrence-id", r, sizeof r) && model_parse_date(r, &d) && d == day) return i;
+    }
+    return -1;
+}
+
 static void rrule_out(sbuf_t *b, store_t *st, const item_t *it, const char *zone)
 {
     const repeat_t *r = &it->rep;
-    if (r->freq == REP_NONE) return;
+    char kept[512];
+    if (r->freq == REP_NONE) {
+        /* a foreign rule soon cannot express travels on unchanged */
+        if (item_extra_get(it, "rrule", kept, sizeof kept)) {
+            sbuf_t l = { 0, 0, 0 };
+            sb_printf(&l, "RRULE:%s", kept);
+            ics_raw(b, l.s);
+            free(l.s);
+        }
+        return;
+    }
     static const char *const freq[] = { "", "DAILY", "WEEKLY", "MONTHLY", "YEARLY" };
     char line[256];
     size_t k = (size_t)snprintf(line, sizeof line, "RRULE:FREQ=%s", freq[r->freq]);
@@ -249,9 +297,11 @@ static void rrule_out(sbuf_t *b, store_t *st, const item_t *it, const char *zone
     }
     if (r->count > 0) snprintf(line + k, sizeof line - k, ";COUNT=%d", r->count);
     ics_raw(b, line);
-    (void)st;
+    char uid[512];
+    item_uid(it, uid, sizeof uid);
     for (int i = 0; i < it->nskips; i++) {
         char ds[32];
+        if (find_override(st, uid, it->skips[i]) >= 0) continue;   /* replaced, not removed: no EXDATE */
         if (it->kind == ITEM_EVENT && it->start >= 0) {
             dt_line(b, "EXDATE", zone, wall_utc(zone, it->skips[i], it->start));
             continue;
@@ -263,10 +313,106 @@ static void rrule_out(sbuf_t *b, store_t *st, const item_t *it, const char *zone
     }
 }
 
+/* "  ics: LINE" fields: properties and sub-components (VALARM...) soon does not model, re-emitted as read */
+static void kept_lines_out(sbuf_t *b, const item_t *it)
+{
+    if (!it->extra) return;
+    for (const char *p = it->extra; *p;) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len > 7 && !strncmp(p, "  ics: ", 7)) {
+            char *l = malloc(len - 6);
+            if (l) { memcpy(l, p + 7, len - 7); l[len - 7] = 0; ics_raw(b, l); free(l); }
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+}
+
+static void export_item(sbuf_t *b, store_t *st, const item_t *it, const char *stamp)
+{
+    char uid[512], line[160], s2[32];
+    const char *comp = it->kind == ITEM_EVENT ? "VEVENT" : "VTODO";
+
+    /* an override goes out under its series' UID with a RECURRENCE-ID; an orphan as a plain item */
+    const item_t *master = NULL;
+    daynum_t recday = -1;
+    char series[512], rid[16];
+    if (item_extra_get(it, "series", series, sizeof series) && item_extra_get(it, "recurrence-id", rid, sizeof rid) &&
+        model_parse_date(rid, &recday)) {
+        int mi = find_by_uid(st, series);
+        if (mi >= 0) master = &st->items[mi];
+    }
+    if (master) snprintf(uid, sizeof uid, "%s", series);
+    else item_uid(it, uid, sizeof uid);
+
+    sb_printf(b, "BEGIN:%s\r\n", comp);
+    ics_prop(b, "UID", uid);
+    snprintf(line, sizeof line, "DTSTAMP:%s", stamp); ics_raw(b, line);
+    if (master) {
+        if (master->kind == ITEM_EVENT && master->start >= 0) {
+            const char *mz = zone_for(st, master, master->day);
+            dt_line(b, "RECURRENCE-ID", mz, wall_utc(mz, recday, master->start));
+        } else {
+            date_stamp(s2, sizeof s2, recday);
+            snprintf(line, sizeof line, "RECURRENCE-ID;VALUE=DATE:%s", s2); ics_raw(b, line);
+        }
+    }
+    const char *zone = NULL;
+    if (it->kind == ITEM_EVENT) {
+        if (it->start < 0) {
+            date_stamp(s2, sizeof s2, it->day);
+            snprintf(line, sizeof line, "DTSTART;VALUE=DATE:%s", s2); ics_raw(b, line);
+            date_stamp(s2, sizeof s2, (it->until > it->day ? it->until : it->day) + 1);
+            snprintf(line, sizeof line, "DTEND;VALUE=DATE:%s", s2); ics_raw(b, line);
+        } else {
+            zone = zone_for(st, it, it->day);
+            long long t0 = wall_utc(zone, it->day, it->start);
+            dt_line(b, "DTSTART", zone, t0);
+            dt_line(b, "DTEND", zone, t0 + (long long)(it->dur > 0 ? it->dur : 60) * 60);
+        }
+        ics_prop(b, "SUMMARY", it->title);
+        ics_prop(b, "LOCATION", it->at);
+    } else {
+        ics_prop(b, "SUMMARY", it->title);
+        if (it->day >= 0) { date_stamp(s2, sizeof s2, it->day); snprintf(line, sizeof line, "DTSTART;VALUE=DATE:%s", s2); ics_raw(b, line); }
+        if (it->due >= 0) { date_stamp(s2, sizeof s2, it->due); snprintf(line, sizeof line, "DUE;VALUE=DATE:%s", s2); ics_raw(b, line); }
+        bool cancelled = it->status && str_ieq(it->status, "cancelled");
+        if (it->done_day >= 0 && item_is_repeating(it)) {
+            /* the last occurrence done, not the series: other clients must keep showing it open */
+            char d[16];
+            model_format_date(it->done_day, d, sizeof d);
+            snprintf(line, sizeof line, "X-SOON-DONE:%s %02d:%02d", d, it->done_min / 60, it->done_min % 60); ics_raw(b, line);
+            ics_raw(b, cancelled ? "STATUS:CANCELLED" : "STATUS:NEEDS-ACTION");
+        } else if (it->done_day >= 0) {
+            long long t0 = wall_utc(zone_for(st, NULL, it->done_day), it->done_day, it->done_min);
+            utc_stamp(s2, sizeof s2, t0);
+            snprintf(line, sizeof line, "COMPLETED:%s", s2); ics_raw(b, line);
+            ics_raw(b, "STATUS:COMPLETED");
+            ics_raw(b, "PERCENT-COMPLETE:100");
+        } else if (cancelled) ics_raw(b, "STATUS:CANCELLED");
+        else ics_raw(b, "STATUS:NEEDS-ACTION");
+        ics_prop(b, "LOCATION", it->at);
+    }
+    if (it->pri >= 1 && it->pri <= 5) { snprintf(line, sizeof line, "PRIORITY:%d", it->pri * 2 - 1); ics_raw(b, line); }
+    ics_prop(b, "DESCRIPTION", it->note);
+    ics_prop(b, "X-SOON-WHO", it->who);
+    /* the place's coordinates and zone, so another machine can declare it */
+    const place_t *pl = it->at ? store_find_place(st, it->at) : NULL;
+    if (pl && pl->zone) {
+        snprintf(line, sizeof line, "X-SOON-PLACE:%.4f %.4f %s", pl->lat, pl->lon, pl->zone);
+        ics_raw(b, line);
+    }
+    categories(b, it->tags);
+    if (!master) rrule_out(b, st, it, zone);
+    kept_lines_out(b, it);
+    sb_printf(b, "END:%s\r\n", comp);
+}
+
 char *ics_export(store_t *st, long long now_utc)
 {
     sbuf_t b = { 0, 0, 0 };
-    char stamp[32], s2[32], line[128], uid[32];
+    char stamp[32];
     utc_stamp(stamp, sizeof stamp, now_utc);
     sb_puts(&b, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//soon//agenda//EN\r\nCALSCALE:GREGORIAN\r\n");
     /* one VTIMEZONE per zone a timed event uses, rules of the current year */
@@ -285,57 +431,7 @@ char *ics_export(store_t *st, long long now_utc)
         }
         for (int j = 0; j < nz; j++) vtimezone(&b, zones[j], year);
     }
-    for (int i = 0; i < st->nitems; i++) {
-        const item_t *it = &st->items[i];
-        snprintf(uid, sizeof uid, "soon-%s", it->id);
-        if (it->kind == ITEM_EVENT) {
-            sb_puts(&b, "BEGIN:VEVENT\r\n");
-            ics_prop(&b, "UID", uid);
-            snprintf(line, sizeof line, "DTSTAMP:%s", stamp); ics_raw(&b, line);
-            if (it->start < 0) {
-                date_stamp(s2, sizeof s2, it->day);
-                snprintf(line, sizeof line, "DTSTART;VALUE=DATE:%s", s2); ics_raw(&b, line);
-                date_stamp(s2, sizeof s2, (it->until > it->day ? it->until : it->day) + 1);
-                snprintf(line, sizeof line, "DTEND;VALUE=DATE:%s", s2); ics_raw(&b, line);
-            } else {
-                const char *zone = zone_for(st, it, it->day);
-                long long t0 = wall_utc(zone, it->day, it->start);
-                dt_line(&b, "DTSTART", zone, t0);
-                dt_line(&b, "DTEND", zone, t0 + (long long)(it->dur > 0 ? it->dur : 60) * 60);
-            }
-            ics_prop(&b, "SUMMARY", it->title);
-            ics_prop(&b, "LOCATION", it->at);
-            ics_prop(&b, "DESCRIPTION", it->note);
-            ics_prop(&b, "X-SOON-WHO", it->who);
-            categories(&b, it->tags);
-            rrule_out(&b, st, it, it->start >= 0 ? zone_for(st, it, it->day) : NULL);
-            sb_puts(&b, "END:VEVENT\r\n");
-        } else {
-            sb_puts(&b, "BEGIN:VTODO\r\n");
-            ics_prop(&b, "UID", uid);
-            snprintf(line, sizeof line, "DTSTAMP:%s", stamp); ics_raw(&b, line);
-            ics_prop(&b, "SUMMARY", it->title);
-            if (it->day >= 0) { date_stamp(s2, sizeof s2, it->day); snprintf(line, sizeof line, "DTSTART;VALUE=DATE:%s", s2); ics_raw(&b, line); }
-            if (it->due >= 0) { date_stamp(s2, sizeof s2, it->due); snprintf(line, sizeof line, "DUE;VALUE=DATE:%s", s2); ics_raw(&b, line); }
-            if (it->done_day >= 0) {
-                civil_t c = days_to_civil(it->done_day);
-                long long t0;
-                if (tz_wall_to_utc(zone_for(st, NULL, it->done_day), c.y, c.m, c.d, it->done_min / 60, it->done_min % 60, &t0) != 0)
-                    t0 = (long long)it->done_day * 86400;
-                utc_stamp(s2, sizeof s2, t0);
-                snprintf(line, sizeof line, "COMPLETED:%s", s2); ics_raw(&b, line);
-                ics_raw(&b, "STATUS:COMPLETED");
-                ics_raw(&b, "PERCENT-COMPLETE:100");
-            } else if (it->status && str_ieq(it->status, "cancelled")) ics_raw(&b, "STATUS:CANCELLED");
-            else ics_raw(&b, "STATUS:NEEDS-ACTION");
-            if (it->pri >= 1 && it->pri <= 5) { snprintf(line, sizeof line, "PRIORITY:%d", it->pri * 2 - 1); ics_raw(&b, line); }
-            ics_prop(&b, "DESCRIPTION", it->note);
-            ics_prop(&b, "X-SOON-WHO", it->who);
-            categories(&b, it->tags);
-            rrule_out(&b, st, it, NULL);
-            sb_puts(&b, "END:VTODO\r\n");
-        }
-    }
+    for (int i = 0; i < st->nitems; i++) export_item(&b, st, &st->items[i], stamp);
     sb_puts(&b, "END:VCALENDAR\r\n");
     return sb_take(&b);
 }
@@ -436,22 +532,6 @@ static int parse_duration(const char *s)
     return neg ? -total : total;
 }
 
-static int find_by_uid(store_t *st, const char *uid)
-{
-    if (!strncmp(uid, "soon-", 5) && strlen(uid) == 13) {
-        for (int i = 0; i < st->nitems; i++) if (!strcmp(st->items[i].id, uid + 5)) return i;
-    }
-    char needle[600];
-    snprintf(needle, sizeof needle, "  uid: %s", uid);
-    for (int i = 0; i < st->nitems; i++) {
-        const char *x = st->items[i].extra;
-        if (!x) continue;
-        const char *h = strstr(x, needle);
-        if (h && (h == x || h[-1] == '\n') && (h[strlen(needle)] == 0 || h[strlen(needle)] == '\n')) return i;
-    }
-    return -1;
-}
-
 static void item_free_strings(item_t *it)
 {
     free(it->title); free(it->at); free(it->tags); free(it->note); free(it->who); free(it->status); free(it->extra); free(it->skips);
@@ -521,6 +601,62 @@ static bool rrule_in(const char *val, const char *zone, repeat_t *r)
     return true;
 }
 
+/* properties soon reads, or regenerates on export; everything else is kept as an "ics:" field */
+static bool handled_prop(const char *name)
+{
+    static const char *const known[] = {
+        "SUMMARY", "DESCRIPTION", "LOCATION", "X-SOON-WHO", "X-SOON-PLACE", "X-SOON-DONE", "X-SOON-TZID",
+        "CATEGORIES", "UID", "DTSTART", "DTEND", "DUE", "COMPLETED", "DURATION", "STATUS", "PRIORITY",
+        "RRULE", "EXDATE", "RECURRENCE-ID", "DTSTAMP", "LAST-MODIFIED", "PERCENT-COMPLETE", NULL
+    };
+    for (int i = 0; known[i]; i++) if (!strcmp(name, known[i])) return true;
+    return false;
+}
+
+static void keep_line(item_t *it, const char *raw)
+{
+    sbuf_t l = { 0, 0, 0 };
+    sb_printf(&l, "  ics: %s", raw);
+    str_append_line(&it->extra, l.s);
+    free(l.s);
+}
+
+typedef struct {
+    item_t it;
+    char uid[512];
+    dt_t recid;
+} pending_t;
+
+/* add, or replace keeping the id; frees nothing of `it` (ownership moves on replace) */
+static void put_item(store_t *st, int idx, item_t *it, import_report_t *rep)
+{
+    if (idx >= 0) {
+        item_t *dst = &st->items[idx];
+        char id[9]; memcpy(id, dst->id, sizeof id);
+        item_free_strings(dst);
+        *dst = *it;
+        memcpy(dst->id, id, sizeof id);
+        st->dirty = true;
+        rep->updated++;
+    } else {
+        store_add_item(st, it);
+        item_free_strings(it);
+        rep->added++;
+    }
+}
+
+/* every override's original day is a skip on its series, whatever the import replaced */
+static void sync_override_skips(store_t *st)
+{
+    char s1[512], r[16];
+    daynum_t d;
+    for (int i = 0; i < st->nitems; i++) {
+        if (!item_extra_get(&st->items[i], "series", s1, sizeof s1) || !item_extra_get(&st->items[i], "recurrence-id", r, sizeof r) || !model_parse_date(r, &d)) continue;
+        int mi = find_by_uid(st, s1);
+        if (mi >= 0 && !item_skipped(&st->items[mi], d)) { item_add_skip(&st->items[mi], d); st->dirty = true; }
+    }
+}
+
 int ics_import(store_t *st, const char *text, import_report_t *rep)
 {
     import_report_t local;
@@ -528,32 +664,38 @@ int ics_import(store_t *st, const char *text, import_report_t *rep)
     memset(rep, 0, sizeof *rep);
     char *flat = unfold(text);
     const char *p = flat;
-    char line[8192];
+    char line[8192], raw[8192];
     item_t it;
     bool in = false;
-    dt_t dtstart, dtend, due, completed;
-    bool have_start = false, have_end = false, have_due = false, have_completed = false;
+    int depth = 0;                 /* inside a sub-component (VALARM...) of the item */
+    dt_t dtstart, dtend, due, completed, recid;
+    bool have_start = false, have_end = false, have_due = false, have_completed = false, have_recid = false;
     int duration = -1;
-    char uid[512] = "";
-    char status[32] = "";
-    char rrule[512] = "";
-    char exparams[256] = "";
-    char exdates[2048] = "";
+    char uid[512] = "", status[32] = "", rrule[512] = "", exparams[256] = "", exdates[2048] = "", placespec[200] = "", donespec[32] = "";
     const char *ez = NULL;
+    pending_t *pend = NULL;
+    int npend = 0;
 
     while (next_line(&p, line, sizeof line)) {
-        if (str_ieq(line, "BEGIN:VEVENT") || str_ieq(line, "BEGIN:VTODO")) {
+        if (!in && (str_ieq(line, "BEGIN:VEVENT") || str_ieq(line, "BEGIN:VTODO"))) {
             item_blank(&it, str_ieq(line, "BEGIN:VEVENT") ? ITEM_EVENT : ITEM_TODO);
             in = true;
-            have_start = have_end = have_due = have_completed = false;
+            depth = 0;
+            have_start = have_end = have_due = have_completed = have_recid = false;
             duration = -1;
-            uid[0] = status[0] = rrule[0] = exparams[0] = exdates[0] = 0;
+            uid[0] = status[0] = rrule[0] = exparams[0] = exdates[0] = placespec[0] = donespec[0] = 0;
             ez = NULL;
             continue;
         }
-        if (str_ieq(line, "END:VEVENT") || str_ieq(line, "END:VTODO")) {
-            if (!in) continue;
+        if (!in) continue;
+        if (depth == 0 && (str_ieq(line, "END:VEVENT") || str_ieq(line, "END:VTODO"))) {
             in = false;
+            /* a place this machine has not seen yet comes with its coordinates */
+            if (it.at && placespec[0] && !store_find_place(st, it.at)) {
+                double lat, lon;
+                char zone[128];
+                if (sscanf(placespec, "%lf %lf %127s", &lat, &lon, zone) == 3 && tz_zone_exists(zone)) store_add_place(st, it.at, lat, lon, zone);
+            }
             if (it.kind == ITEM_EVENT) {
                 if (!have_start) { rep->skipped++; item_free_strings(&it); continue; }
                 /* an event at a known place keeps that place's wall clock */
@@ -598,10 +740,26 @@ int ics_import(store_t *st, const char *text, import_report_t *rep)
                     warn(rep, "'%s': RRULE too complex, kept as text: %s", it.title ? it.title : uid, rrule);
                 }
             }
+            if (donespec[0] && it.kind == ITEM_TODO) {
+                /* soon's per-occurrence done state of a repeating todo */
+                char d[16]; int hh = 0, mm = 0;
+                if (sscanf(donespec, "%15s %d:%d", d, &hh, &mm) >= 1 && model_parse_date(d, &it.done_day)) it.done_min = hh * 60 + mm;
+            }
+            if (have_recid && uid[0]) {
+                /* one occurrence of a series: matched to it once every component is read */
+                pend = realloc(pend, (size_t)(npend + 1) * sizeof *pend);
+                if (!pend) { item_free_strings(&it); break; }
+                pend[npend].it = it;
+                snprintf(pend[npend].uid, sizeof pend[npend].uid, "%s", uid);
+                pend[npend].recid = recid;
+                npend++;
+                continue;
+            }
             int idx = uid[0] ? find_by_uid(st, uid) : -1;
             if (idx < 0) {
                 for (int i = 0; i < st->nitems; i++) {
                     const item_t *x = &st->items[i];
+                    if (is_override(x)) continue;
                     if (x->kind == it.kind && x->day == it.day && x->title && it.title && !strcmp(x->title, it.title)) { idx = i; break; }
                 }
             }
@@ -610,22 +768,13 @@ int ics_import(store_t *st, const char *text, import_report_t *rep)
                 snprintf(extra, sizeof extra, "  uid: %s", uid);
                 str_append_line(&it.extra, extra);
             } else if (uid[0]) snprintf(it.id, sizeof it.id, "%.8s", uid + 5);
-            if (idx >= 0) {
-                item_t *dst = &st->items[idx];
-                char id[9]; memcpy(id, dst->id, sizeof id);
-                item_free_strings(dst);
-                *dst = it;
-                memcpy(dst->id, id, sizeof id);
-                st->dirty = true;
-                rep->updated++;
-            } else {
-                store_add_item(st, &it);
-                item_free_strings(&it);
-                rep->added++;
-            }
+            put_item(st, idx, &it, rep);
             continue;
         }
-        if (!in) continue;
+        snprintf(raw, sizeof raw, "%s", line);
+        /* sub-components are kept whole, line by line, and not read as the item's properties */
+        if (str_iprefix("BEGIN:", line)) { depth++; keep_line(&it, raw); continue; }
+        if (depth > 0) { if (str_iprefix("END:", line)) depth--; keep_line(&it, raw); continue; }
         char *colon = strchr(line, ':');
         if (!colon) continue;
         /* property name, parameters (kept in `params` with their leading ';'), value */
@@ -635,16 +784,20 @@ int ics_import(store_t *st, const char *text, import_report_t *rep)
         if (semi && semi < colon) { snprintf(params, sizeof params, "%.*s", (int)(colon - semi), semi); *semi = 0; }
         else *colon = 0;
         for (char *q = line; *q; q++) *q = (char)toupper((unsigned char)*q);
+        if (!handled_prop(line)) { keep_line(&it, raw); continue; }
         if (!strcmp(line, "SUMMARY")) { unescape(val); str_set(&it.title, val); }
         else if (!strcmp(line, "DESCRIPTION")) { unescape(val); str_set(&it.note, val); }
         else if (!strcmp(line, "LOCATION")) { unescape(val); str_set(&it.at, val); }
         else if (!strcmp(line, "X-SOON-WHO")) { unescape(val); str_set(&it.who, val); }
+        else if (!strcmp(line, "X-SOON-PLACE")) snprintf(placespec, sizeof placespec, "%s", val);
+        else if (!strcmp(line, "X-SOON-DONE")) snprintf(donespec, sizeof donespec, "%s", val);
         else if (!strcmp(line, "CATEGORIES")) { unescape(val); for (char *q = val; *q; q++) if (*q == ',') *q = ' '; str_set(&it.tags, val); }
         else if (!strcmp(line, "UID")) snprintf(uid, sizeof uid, "%s", val);
         else if (!strcmp(line, "DTSTART")) have_start = parse_dt(params, val, &dtstart);
         else if (!strcmp(line, "DTEND")) have_end = parse_dt(params, val, &dtend);
         else if (!strcmp(line, "DUE")) have_due = parse_dt(params, val, &due);
         else if (!strcmp(line, "COMPLETED")) have_completed = parse_dt(params, val, &completed);
+        else if (!strcmp(line, "RECURRENCE-ID")) have_recid = parse_dt(params, val, &recid);
         else if (!strcmp(line, "DURATION")) duration = parse_duration(val);
         else if (!strcmp(line, "STATUS")) snprintf(status, sizeof status, "%s", val);
         else if (!strcmp(line, "PRIORITY")) { int pr = atoi(val); it.pri = pr <= 0 ? 0 : pr <= 2 ? 1 : pr <= 4 ? 2 : pr <= 6 ? 3 : pr <= 8 ? 4 : 5; }
@@ -657,6 +810,30 @@ int ics_import(store_t *st, const char *text, import_report_t *rep)
         }
     }
     if (in) item_free_strings(&it);
+
+    for (int i = 0; i < npend; i++) {
+        item_t *o = &pend[i].it;
+        int mi = find_by_uid(st, pend[i].uid);
+        if (mi < 0) {
+            warn(rep, "'%s': changed occurrence of a series that is not here; added on its own", o->title ? o->title : pend[i].uid);
+            put_item(st, -1, o, rep);
+            continue;
+        }
+        item_t *m = &st->items[mi];
+        const char *mz = m->kind == ITEM_EVENT && m->start >= 0 ? zone_for(st, m, m->day) : NULL;
+        daynum_t rd; int rmin;
+        to_local_in(st, mz, &pend[i].recid, &rd, &rmin);
+        if (!item_skipped(m, rd)) item_add_skip(m, rd);
+        char f[600], ds[16];
+        snprintf(f, sizeof f, "  series: %s", pend[i].uid); str_append_line(&o->extra, f);
+        model_format_date(rd, ds, sizeof ds);
+        snprintf(f, sizeof f, "  recurrence-id: %s", ds); str_append_line(&o->extra, f);
+        memset(&o->rep, 0, sizeof o->rep);
+        o->rep.interval = 1; o->rep.until = -1;
+        put_item(st, find_override(st, pend[i].uid, rd), o, rep);
+    }
+    free(pend);
+    sync_override_skips(st);
     free(flat);
     return rep->added + rep->updated;
 }

@@ -285,7 +285,11 @@ FILE defaults to stdout for export; `-` is stdin for import. Imports merge:
 an item with a known id (org `:ID:`, ics `UID`) is updated, otherwise an
 item with the same kind, title and day is updated, otherwise it is added;
 nothing is ever deleted. Foreign UIDs are kept so a re-import updates
-rather than duplicates. Recurrence rules are kept on the item (`rrule:`)
+rather than duplicates, and so are properties soon does not use (alarms,
+`X-APPLE-*` and the like), which go back out unchanged. An occurrence
+moved or retitled in another calendar (`RECURRENCE-ID`) becomes its own
+item that replaces that day of the series. Recurrence rules beyond the
+`repeat:` grammar are kept on the item (`rrule:`) and exported unchanged,
 but not expanded yet, with a warning.
 
 ### Locations

@@ -203,6 +203,40 @@ void store_delete_item(store_t *st, int idx)
     st->dirty = true;
 }
 
+bool item_extra_get(const item_t *it, const char *key, char *out, size_t n)
+{
+    if (!it->extra) return false;
+    size_t kl = strlen(key);
+    for (const char *p = it->extra; *p;) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len > kl + 3 && p[0] == ' ' && p[1] == ' ' && !strncmp(p + 2, key, kl) && p[2 + kl] == ':') {
+            const char *v = p + 3 + kl;
+            while (*v == ' ' && v < p + len) v++;
+            snprintf(out, n, "%.*s", (int)(p + len - v), v);
+            return true;
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    return false;
+}
+
+void item_uid(const item_t *it, char *out, size_t n)
+{
+    if (!item_extra_get(it, "uid", out, n)) snprintf(out, n, "soon-%s", it->id);
+}
+
+void store_delete_series(store_t *st, int idx)
+{
+    if (idx < 0 || idx >= st->nitems) return;
+    char uid[512], s[512];
+    item_uid(&st->items[idx], uid, sizeof uid);
+    store_delete_item(st, idx);
+    for (int i = st->nitems - 1; i >= 0; i--)
+        if (item_extra_get(&st->items[i], "series", s, sizeof s) && !strcmp(s, uid)) store_delete_item(st, i);
+}
+
 static bool item_on_day(const item_t *it, daynum_t day)
 {
     if (it->kind == ITEM_EVENT) {
