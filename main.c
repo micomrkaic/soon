@@ -33,6 +33,7 @@
 #include "core/quick.h"
 #include "core/model.h"
 #include "core/tz.h"
+#include "core/vdir.h"
 #include "ui/app.h"
 
 #ifndef SOON_VERSION
@@ -47,14 +48,52 @@ static long long now_utc(void)
     return (long long)time(NULL);
 }
 
+/* the data directory: $XDG_DATA_HOME/soon or ~/.local/share/soon */
+static void data_dir(char *out, size_t n)
+{
+    const char *xdg = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    if (xdg && *xdg) snprintf(out, n, "%s/soon", xdg);
+    else snprintf(out, n, "%s/.local/share/soon", home ? home : ".");
+}
+
+/* $SOON_FILE; else the calendar directory once `soon migrate` made it; else agenda.soon */
 static void default_path(char *out, size_t n)
 {
     const char *env = getenv("SOON_FILE");
     if (env && *env) { snprintf(out, n, "%s", env); return; }
-    const char *xdg = getenv("XDG_DATA_HOME");
-    if (xdg && *xdg) { snprintf(out, n, "%s/soon/agenda.soon", xdg); return; }
-    const char *home = getenv("HOME");
-    snprintf(out, n, "%s/.local/share/soon/agenda.soon", home ? home : ".");
+    char dir[900];
+    data_dir(dir, sizeof dir);
+    snprintf(out, n, "%s/calendars", dir);
+    if (vdir_is_dir(out)) return;
+    snprintf(out, n, "%s/agenda.soon", dir);
+}
+
+/* soon migrate [DIR]: the agenda file becomes a calendar directory */
+static int migrate(store_t *st, int argc, char **argv)
+{
+    if (st->be) { fprintf(stderr, "soon migrate: %s is already a calendar directory\n", st->path); return 2; }
+    char dir[1024];
+    if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]);
+    else {
+        const char *slash = strrchr(st->path, '/');
+        if (slash) snprintf(dir, sizeof dir, "%.*s/calendars", (int)(slash - st->path), st->path);
+        else snprintf(dir, sizeof dir, "calendars");
+    }
+    if (vdir_is_dir(dir)) { fprintf(stderr, "soon migrate: %s already exists; nothing changed\n", dir); return 1; }
+    char from[1024];
+    snprintf(from, sizeof from, "%s", st->path);
+    store_set_str(&st->path, dir);
+    vdir_attach(st);
+    if (store_save(st) != 0) { perror(dir); return 1; }
+    printf("%d items from %s are now in %s/%s/, one .ics file each,\n"
+           "places and the location timeline in %s/soon.meta.\n"
+           "%s is left as it was; delete it once you are happy.\n",
+           st->nitems, from, dir, vdir_default_collection(st), dir, from);
+    if (getenv("SOON_FILE") && *getenv("SOON_FILE")) printf("$SOON_FILE still names %s: point it at %s.\n", from, dir);
+    else if (argc > 1) printf("open it with soon -f %s, or set SOON_FILE.\n", dir);
+    else printf("soon opens it from now on.\n");
+    return 0;
 }
 
 /* IANA zone of the machine: $TZ, else the /etc/localtime symlink */
@@ -121,9 +160,10 @@ static int transfer(store_t *st, contacts_t *cs, int argc, char **argv)
     if (ex) {
         char *text;
         if (!strcmp(fmt, "org")) text = org_export(st);
+        else if (!strcmp(fmt, "soon")) text = store_serialize(st);
         else if (!strcmp(fmt, "ics")) text = ics_export(st, now_utc());
         else if (!strcmp(fmt, "vcf")) text = vcf_export(cs);
-        else { fprintf(stderr, "soon export: unknown format '%s' (org, ics, vcf)\n", fmt); return 2; }
+        else { fprintf(stderr, "soon export: unknown format '%s' (org, ics, vcf, soon)\n", fmt); return 2; }
         int rc = write_file(path, text);
         if (rc) perror(path);
         free(text);
@@ -176,7 +216,8 @@ static void usage(void)
     fprintf(stderr,
         "soon " SOON_VERSION " — keyboard-driven agenda and todo TUI (GPL-3.0-or-later)\n"
         "usage: soon [-f FILE] [-s SLOT] [-a] [-m] [-p] [-d DAYS] [DATE]\n"
-        "  -f FILE   agenda file (default $SOON_FILE or ~/.local/share/soon/agenda.soon)\n"
+        "  -f FILE   agenda file or calendar directory (default $SOON_FILE, else\n"
+        "            ~/.local/share/soon/calendars if it exists, else .../agenda.soon)\n"
         "  -s SLOT   minutes per slot in week/day views: 5 10 15 30 60 (default 15)\n"
         "  -a        ASCII glyphs only\n"
         "  -m        start without the key menu (M toggles it)\n"
@@ -190,6 +231,9 @@ static void usage(void)
         "  keys      ? inside the app\n"
         "\n"
         "  soon export org|ics|vcf [FILE]   write org-mode, iCalendar or vCard (default stdout)\n"
+        "  soon export soon [FILE]          the whole agenda as one agenda.soon text file\n"
+        "  soon migrate [DIR]               turn the agenda file into a calendar directory\n"
+        "                                   (default: calendars/ next to it), for CalDAV sync\n"
         "  soon import org|ics|vcf FILE     merge from a file (- for stdin); nothing is deleted\n"
         "  soon config                      print a commented default config file\n"
         "  soon manual                      open the manual page (installed or not)\n"
@@ -395,6 +439,7 @@ int main(int argc, char **argv)
 
     store_t st;
     store_init(&st, path);
+    if (vdir_is_dir(path)) vdir_attach(&st);
     int rc = store_load(&st);
     if (rc < 0) { perror(path); return 1; }
     if (!cpath[0]) contacts_path(path, cpath, sizeof cpath);
@@ -402,6 +447,12 @@ int main(int argc, char **argv)
     contacts_init(&cs, cpath);
     if (contacts_load(&cs) < 0) { perror(cpath); return 1; }
 
+    if (optind < argc && !strcmp(argv[optind], "migrate")) {
+        rc = migrate(&st, argc - optind, argv + optind);
+        contacts_free(&cs);
+        store_free(&st);
+        return rc;
+    }
     if (optind < argc && (!strcmp(argv[optind], "export") || !strcmp(argv[optind], "import"))) {
         rc = transfer(&st, &cs, argc - optind, argv + optind);
         contacts_free(&cs);

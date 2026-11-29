@@ -292,6 +292,20 @@ item that replaces that day of the series. Recurrence rules beyond the
 `repeat:` grammar are kept on the item (`rrule:`) and exported unchanged,
 but not expanded yet, with a warning.
 
+### One agenda on every machine and the phone
+
+`soon migrate` turns `agenda.soon` into a calendar directory,
+`~/.local/share/soon/calendars/`, with one iCalendar file per item. soon
+opens it from then on, and everything in the app works the same. The
+layout is the one vdirsyncer syncs with a CalDAV server (Radicale,
+Nextcloud, Fastmail...), which the phone's own calendar and reminders
+apps use, so every machine keeps a full copy and works offline. soon
+writes only the files of items that changed, picks up changes on disk
+within a second, and never overwrites a file that changed since it read
+it: the other version wins and yours is kept in
+`calendars.conflicts/`. `soon export soon` gives the whole agenda back
+as one readable file. Details in FORMAT.md.
+
 ### Locations
 
 Every day has a location: home by default, or whatever `L` assigned. `L`
@@ -314,6 +328,7 @@ home. On first run home is guessed from the machine's time zone.
       org.c ics.c org-mode and iCalendar codecs (codecs.h)
       text.*      string utilities shared by the codecs
       config.*    the config file
+      vdir.*      the store as a calendar directory (one .ics per item)
       tz.h        time zone interface, implemented per platform
     ui/
       grid.*      cell grid with line-diffed VT rendering
@@ -354,4 +369,5 @@ add/edit/delete of events and todos, location timeline, sun panel, autosave,
 resize, Unicode names.
 
 Not yet: comment preservation in the store file, the wasm build, editing a
-single occurrence of a series differently from the rest.
+single occurrence of a series differently from the rest from inside soon
+(occurrences changed elsewhere are read and kept), syncing soon.meta.

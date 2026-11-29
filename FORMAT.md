@@ -2,7 +2,8 @@
 
 One UTF-8 text file, no BOM, LF line endings, `~/.local/share/soon/agenda.soon`
 by default (`$SOON_FILE` or `-f` overrides). Human-editable; the app rewrites
-the whole file on save. Git, Syncthing and rsync handle sync.
+the whole file on save. Git, Syncthing and rsync handle sync of one machine's
+file; for several machines and a phone, see *Calendar directory* at the end.
 
 Lines are one of: a **record header** (starts in column 1), a
 **field line** (indented by two spaces), a **comment** (`#` in column 1),
@@ -133,3 +134,45 @@ completed occurrence, and the next one is generated from `repeat:`.
 
 Same rules as the agenda file. Items refer to a contact by name in `who:`;
 the name is matched case-insensitively, exact or unique prefix.
+
+## Calendar directory
+
+`soon migrate` turns the agenda file into a directory,
+`~/.local/share/soon/calendars/` by default, which soon then opens instead
+of `agenda.soon`. It is the layout vdirsyncer's `filesystem` storage uses
+(`fileext = ".ics"`), so it can be synced with a CalDAV server:
+
+    calendars/
+      soon.meta                  places, home, loc lines: the format above, no items
+      agenda/                    a calendar (any subdirectory not starting with '.')
+        2a003a28-d7e7-4f31-8835-0dbc7bfda192.ics
+        5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C.ics
+    calendars.conflicts/         local versions that lost a conflict (see below)
+
+- Each `.ics` file is one calendar object: one event or todo, or a
+  repeating one with the occurrences changed elsewhere (`RECURRENCE-ID`),
+  all under one UID. The translation is the ICS codec's, so nothing the
+  other side wrote is lost (see `ics:` above).
+- Every calendar is read; new items go to the first one by name, or to
+  `agenda` when there is none. An item stays in the calendar it came from.
+- New items get a random UUID as their UID (`uid:`), so items made on
+  different machines never collide. The 8-hex `id:` is then only local:
+  it may differ between machines and runs.
+- A save exports every item again but writes a file only when the export
+  differs from what was last read or written there (DTSTAMP aside); a file
+  from another client stays byte for byte as it is until you change its
+  item. Writes go to a dot-named temporary file, are fsynced, and renamed
+  into place. Deleting an item deletes its file.
+- soon remembers each file's inode, size and modification time. If a file
+  changed on disk since soon read it, soon does not overwrite it: the file
+  wins, the local version is written to `calendars.conflicts/` with a
+  timestamp, and the status line says so. A file deleted here but changed
+  there is kept.
+- The app looks for changes once a second (new, changed and deleted files,
+  and `soon.meta`) and loads them; the undo history starts again then,
+  since an older snapshot would undo the other side's change.
+- A second file with a UID already read is ignored, with a notice, and
+  never deleted. Files with no event or todo (journals, free/busy) are
+  left alone.
+- `soon export soon` writes the whole agenda as one file in the format
+  above, for reading, grep and backups.

@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "../core/cities.h"
 #include "../core/config.h"
 #include "../core/datejump.h"
@@ -77,6 +78,7 @@ typedef struct {
     view_t view;
     int sel;
     bool itemmode;       /* Tab: hjkl/arrows move through the day's items */
+    time_t disk_checked; /* last look for changes in a calendar directory */
     int mscroll;
     int tscroll;
     bool show_sun, show_help, quit;
@@ -237,6 +239,12 @@ static void hist_push(char **stack, int *n, char *text)
 static void save(app_t *a)
 {
     if (store_save(a->st) != 0) set_msg(a, true, "save failed: %s (%s)", strerror(errno), a->st->path);
+    if (a->st->notice[0]) {   /* the backend reloaded something under us */
+        set_msg(a, true, "%s", a->st->notice);
+        a->st->notice[0] = 0;
+        a->sel = -1;
+        a->itemmode = false;
+    }
     char *now = store_serialize(a->st);
     if (!a->last) { a->last = now; return; }
     if (!strcmp(now, a->last)) { free(now); return; }
@@ -250,13 +258,38 @@ static void restore(app_t *a, const char *text)
 {
     char path[1024];
     snprintf(path, sizeof path, "%s", a->st->path);
+    const store_backend_t *be = a->st->be;   /* the backend's memory of the files survives */
+    void *bs = a->st->be_state;
+    a->st->be = NULL;
     store_free(a->st);
     store_init(a->st, path);
+    a->st->be = be;
+    a->st->be_state = bs;
     store_parse(a->st, text);
     a->st->dirty = true;
     if (store_save(a->st) != 0) set_msg(a, true, "save failed: %s (%s)", strerror(errno), a->st->path);
     a->sel = -1;
     a->itemmode = false;
+}
+
+/* a calendar directory changes under us when sync or another soon writes it: reload */
+static void check_disk(app_t *a)
+{
+    if (!a->st->be || !a->st->be->refresh) return;
+    time_t t = time(NULL);
+    if (t == a->disk_checked) return;   /* at most once a second, however fast the keys come */
+    a->disk_checked = t;
+    int n = a->st->be->refresh(a->st);
+    if (n <= 0) return;
+    a->sel = -1;
+    a->itemmode = false;
+    /* an old snapshot would undo the other side's change: the history starts again here */
+    while (a->nhist) free(a->hist[--a->nhist]);
+    while (a->nredo) free(a->redo[--a->nredo]);
+    free(a->last);
+    a->last = store_serialize(a->st);
+    if (a->st->notice[0]) { set_msg(a, true, "%s", a->st->notice); a->st->notice[0] = 0; }
+    else set_msg(a, false, "%d change%s loaded from disk (undo history starts here)", n, n == 1 ? "" : "s");
 }
 
 static void undo(app_t *a)
@@ -3801,10 +3834,11 @@ int app_run(const app_config_t *cfg, daynum_t start_day)
         draw_all(&a);
         flush(&a);
         int k = term_read_key(1000);
-        if (k == KEY_NONE) { refresh_clock(&a); continue; }
+        if (k == KEY_NONE) { refresh_clock(&a); check_disk(&a); continue; }
         if (k == KEY_RESIZE) { resize(&a); continue; }
         if (k == KEY_EOF) break;
         refresh_clock(&a);
+        check_disk(&a);
         handle_key(&a, k);
     }
     term_close();

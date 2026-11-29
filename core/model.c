@@ -17,6 +17,7 @@
  */
 
 /* model.c — see model.h and FORMAT.md */
+#define _POSIX_C_SOURCE 200809L
 #include "model.h"
 
 #include <ctype.h>
@@ -157,6 +158,7 @@ static void item_free(item_t *it)
 
 void store_free(store_t *st)
 {
+    if (st->be && st->be->release) st->be->release(st);
     for (int i = 0; i < st->nplaces; i++) { free(st->places[i].name); free(st->places[i].zone); }
     free(st->places);
     for (int i = 0; i < st->nlocs; i++) free(st->locs[i].place);
@@ -225,6 +227,11 @@ bool item_extra_get(const item_t *it, const char *key, char *out, size_t n)
 void item_uid(const item_t *it, char *out, size_t n)
 {
     if (!item_extra_get(it, "uid", out, n)) snprintf(out, n, "soon-%s", it->id);
+}
+
+void item_group_uid(const item_t *it, char *out, size_t n)
+{
+    if (!item_extra_get(it, "series", out, n)) item_uid(it, out, n);
 }
 
 void store_delete_series(store_t *st, int idx)
@@ -882,10 +889,10 @@ static void put_item(sbuf_t *b, const item_t *it)
     sb_put(b, "\n", 1);
 }
 
-char *store_serialize(store_t *st)
+static char *serialize(store_t *st, bool items)
 {
     sbuf_t b = { 0, 0, 0 };
-    sb_printf(&b, "# soon agenda file — see FORMAT.md\n\n");
+    sb_printf(&b, items ? "# soon agenda file — see FORMAT.md\n\n" : "# soon places and location timeline — see FORMAT.md\n\n");
     for (int i = 0; i < st->nplaces; i++)
         sb_printf(&b, "place %s | %.4f %.4f | %s\n", st->places[i].name, st->places[i].lat, st->places[i].lon,
                   st->places[i].zone ? st->places[i].zone : "UTC");
@@ -898,10 +905,26 @@ char *store_serialize(store_t *st)
     }
     if (st->nplaces || st->home || st->nlocs) sb_put(&b, "\n", 1);
 
-    qsort(st->items, (size_t)st->nitems, sizeof st->items[0], cmp_item);
-    for (int i = 0; i < st->nitems; i++) put_item(&b, &st->items[i]);
+    if (items) {
+        qsort(st->items, (size_t)st->nitems, sizeof st->items[0], cmp_item);
+        for (int i = 0; i < st->nitems; i++) put_item(&b, &st->items[i]);
+    }
     for (int i = 0; i < st->nraw; i++) sb_printf(&b, "%s\n", st->raw[i]);
     return b.s ? b.s : xstrdup("");
+}
+
+char *store_serialize(store_t *st) { return serialize(st, true); }
+char *store_serialize_meta(store_t *st) { return serialize(st, false); }
+
+void store_clear_meta(store_t *st)
+{
+    for (int i = 0; i < st->nplaces; i++) { free(st->places[i].name); free(st->places[i].zone); }
+    free(st->places); st->places = NULL; st->nplaces = 0;
+    for (int i = 0; i < st->nlocs; i++) free(st->locs[i].place);
+    free(st->locs); st->locs = NULL; st->nlocs = 0;
+    for (int i = 0; i < st->nraw; i++) free(st->raw[i]);
+    free(st->raw); st->raw = NULL; st->nraw = 0;
+    free(st->home); st->home = NULL;
 }
 
 char *item_serialize(const item_t *it)
@@ -926,9 +949,11 @@ bool item_parse(const char *text, item_t *out)
 /* ---------- file wrappers (not compiled for wasm) ---------- */
 #ifndef SOON_NO_FILE_IO
 #include <sys/stat.h>
+#include <unistd.h>
 
 int store_load(store_t *st)
 {
+    if (st->be) return st->be->load(st);
     FILE *f = fopen(st->path, "rb");
     if (!f) return errno == ENOENT ? 1 : -1;
     sbuf_t b = { 0, 0, 0 };
@@ -952,6 +977,7 @@ static void mkdirs_for(const char *path)
 
 int store_save(store_t *st)
 {
+    if (st->be) return st->be->save(st);
     mkdirs_for(st->path);
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.tmp", st->path);
@@ -962,6 +988,7 @@ int store_save(store_t *st)
     size_t len = strlen(text);
     int rc = fwrite(text, 1, len, f) == len ? 0 : -1;
     free(text);
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) rc = -1;   /* on disk before it replaces the old file */
     if (fclose(f) != 0) rc = -1;
     if (rc == 0 && rename(tmp, st->path) != 0) rc = -1;
     if (rc == 0) st->dirty = false;

@@ -70,7 +70,18 @@ typedef struct {
     int nskips;
 } item_t;
 
-typedef struct {
+struct store;
+
+/* Where a store lives when it is not one agenda.soon file (core/vdir.c: a
+ * directory of .ics files). Set by the program, never by the core. */
+typedef struct store_backend {
+    int  (*load)(struct store *st);      /* 0 ok, -1 error */
+    int  (*save)(struct store *st);      /* 0 ok, -1 error (errno set) */
+    int  (*refresh)(struct store *st);   /* reload what changed on disk; returns the number of changes */
+    void (*release)(struct store *st);   /* frees be_state */
+} store_backend_t;
+
+typedef struct store {
     place_t *places; int nplaces;
     char *home;
     loc_t *locs; int nlocs;
@@ -78,12 +89,17 @@ typedef struct {
     char **raw; int nraw;   /* unparsed header lines, re-emitted on save */
     char *path;
     bool dirty;
+    const store_backend_t *be;   /* NULL: the single agenda.soon file */
+    void *be_state;
+    char notice[256];            /* set by a backend for the user: conflicts, reloads */
 } store_t;
 
 void store_init(store_t *st, const char *path);
 void store_free(store_t *st);
 void store_parse(store_t *st, const char *text);   /* parse FORMAT.md text into the store */
 char *store_serialize(store_t *st);                /* malloc'd text; caller frees */
+char *store_serialize_meta(store_t *st);           /* places, home, timeline: everything but items */
+void  store_clear_meta(store_t *st);               /* drop places, home, timeline, raw lines */
 char *item_serialize(const item_t *it);            /* one item's block; malloc'd */
 bool  item_parse(const char *text, item_t *out);   /* exactly one block; strings become the caller's */
 int  store_load(store_t *st);   /* 0 ok, 1 file missing (empty store), -1 error */
@@ -100,6 +116,8 @@ void store_delete_series(store_t *st, int idx);
 bool item_extra_get(const item_t *it, const char *key, char *out, size_t n);
 /* the item's iCalendar UID: a kept foreign `uid:`, else "soon-" + id */
 void item_uid(const item_t *it, char *out, size_t n);
+/* the UID the item travels under: its series' for an override, else its own */
+void item_group_uid(const item_t *it, char *out, size_t n);
 void store_set_str(char **field, const char *value);   /* strdup helper, NULL clears */
 
 /* Indices of items shown on `day`, ordered: all-day events, timed events by start, todos. */
