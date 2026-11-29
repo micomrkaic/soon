@@ -65,6 +65,26 @@ Fields (all optional):
 - `who:` people, free text (Unicode names are the point)
 - `url:` one per line
 
+Fields written by calendar import (iCalendar, and later CalDAV sync); the
+app keeps them as they are and only the codecs read them:
+
+- `uid:` the UID of an item that came from another calendar, so it goes
+  back out under the same UID and a re-import updates it in place
+- `rrule:` a recurrence rule the `repeat:` grammar cannot express, exported
+  unchanged (the app shows only the first occurrence)
+- `ics: LINE` an iCalendar property or sub-component line soon does not
+  model (alarms, `X-APPLE-*`, `SEQUENCE`...), one per line, in order;
+  exported verbatim so other clients get back what they wrote
+- `series: UID` and `recurrence-id: DATE` mark an item that replaces one
+  occurrence of a repeating item: the series with that UID, on its
+  original DATE. The series carries a `skip:` for that date. Both are
+  exported under the series' UID with a `RECURRENCE-ID`, and deleting the
+  whole series deletes these too.
+
+        E 2026-10-19 15:00 1h Weekly sync (moved)
+          series: 5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C
+          recurrence-id: 2026-10-19
+
 ## Todos
 
     T 2026-09-20 Renew passport
@@ -90,9 +110,13 @@ completed occurrence, and the next one is generated from `repeat:`.
 - Header-then-fields, rather than key=value on one line, keeps titles
   unrestricted and keeps `grep '^E 2026-09'` useful.
 - No escaping anywhere: a field is everything after `key: ` to end of line.
-- ICS import and export are translations, not the native format; RRULEs that
-  don't fit the `repeat:` grammar are imported as individual instances with a
-  warning. Org export writes `SCHEDULED:`/`DEADLINE:` timestamps; org import
+- ICS import and export are translations, not the native format, but a
+  round trip loses nothing: timed events go out in their zone's wall clock
+  with `TZID` and a `VTIMEZONE`; soon-only data travels as `X-SOON-WHO`,
+  `X-SOON-PLACE` (coordinates and zone of the `at:` place) and `X-SOON-DONE`
+  (the last done occurrence of a repeating todo, which stays open for other
+  clients); RRULEs that don't fit the `repeat:` grammar are kept as `rrule:`
+  with a warning. Org export writes `SCHEDULED:`/`DEADLINE:` timestamps; org import
   reads those and headline tags.
 - Config (slot size, working hours, palette, first weekday, default duration)
   lives in `~/.config/soon/config`, same `key: value` syntax, not in the store.

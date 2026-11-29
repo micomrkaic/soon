@@ -2509,7 +2509,7 @@ static void delete_item_at(app_t *a, int si, daynum_t day)
         snprintf(q, sizeof q, "delete '%.200s'? (y/n) ", it->title ? it->title : "");
         if (!confirm(a, q)) return;
     }
-    store_delete_item(a->st, si);
+    store_delete_series(a->st, si);
     save(a);
 }
 

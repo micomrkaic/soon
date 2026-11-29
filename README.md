@@ -275,7 +275,8 @@ writes one.
     soon export org [FILE]     org-mode: TODO/DONE headlines with SCHEDULED,
                                DEADLINE and CLOSED, events as active timestamps,
                                :ID: :LOCATION: :WHO: properties, notes as body
-    soon export ics [FILE]     iCalendar: VEVENT (UTC times, DATE for all-day)
+    soon export ics [FILE]     iCalendar: VEVENT (local time with TZID and a
+                               VTIMEZONE, DATE for all-day)
                                and VTODO, UID, categories, description
     soon export vcf [FILE]     vCard 3.0
     soon import org|ics|vcf FILE
@@ -284,7 +285,11 @@ FILE defaults to stdout for export; `-` is stdin for import. Imports merge:
 an item with a known id (org `:ID:`, ics `UID`) is updated, otherwise an
 item with the same kind, title and day is updated, otherwise it is added;
 nothing is ever deleted. Foreign UIDs are kept so a re-import updates
-rather than duplicates. Recurrence rules are kept on the item (`rrule:`)
+rather than duplicates, and so are properties soon does not use (alarms,
+`X-APPLE-*` and the like), which go back out unchanged. An occurrence
+moved or retitled in another calendar (`RECURRENCE-ID`) becomes its own
+item that replaces that day of the series. Recurrence rules beyond the
+`repeat:` grammar are kept on the item (`rrule:`) and exported unchanged,
 but not expanded yet, with a warning.
 
 ### Locations

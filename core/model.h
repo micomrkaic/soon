@@ -93,6 +93,13 @@ bool model_parse_place_spec(const char *s, char *name, size_t nn, double *lat, d
 
 int  store_add_item(store_t *st, const item_t *tmpl); /* copies tmpl, assigns id; returns index */
 void store_delete_item(store_t *st, int idx);
+/* delete a series and the items that override single occurrences of it (`series:` its uid) */
+void store_delete_series(store_t *st, int idx);
+
+/* first unknown field line "  key: value" of the item; false if absent */
+bool item_extra_get(const item_t *it, const char *key, char *out, size_t n);
+/* the item's iCalendar UID: a kept foreign `uid:`, else "soon-" + id */
+void item_uid(const item_t *it, char *out, size_t n);
 void store_set_str(char **field, const char *value);   /* strdup helper, NULL clears */
 
 /* Indices of items shown on `day`, ordered: all-day events, timed events by start, todos. */

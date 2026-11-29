@@ -21,6 +21,28 @@
 #include "check.h"
 #include "../core/codecs.h"
 #include "../core/contacts.h"
+#include <stdio.h>
+
+static char *slurp(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *b = malloc((size_t)n + 1);
+    if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
+    if (b) b[n] = 0;
+    fclose(f);
+    return b;
+}
+
+static int count_of(const char *hay, const char *needle)
+{
+    int n = 0;
+    for (const char *p = hay; (p = strstr(p, needle)) != NULL; p += strlen(needle)) n++;
+    return n;
+}
 
 static const char *agenda =
     "place Alexandria VA | 38.8048 -77.0469 | America/New_York\n"
@@ -125,10 +147,13 @@ int main(void)
         long long now = (long long)civil_to_days(2026, 8, 27) * 86400 + 12 * 3600;
         char *ics = ics_export(&st, now);
         CHECK(strstr(ics, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n") != NULL);
-        /* 09:00 in Kranj (CEST) is 07:00Z; the event is in Kranj so its zone applies */
-        CHECK(strstr(ics, "DTSTART:20260915T070000Z\r\nDTEND:20260915T083000Z\r\n") != NULL);
-        /* 14:00 in Alexandria (EDT) is 18:00Z */
-        CHECK(strstr(ics, "DTSTART:20260827T180000Z\r\nDTEND:20260827T184500Z\r\n") != NULL);
+        /* wall clock of the event's zone with a TZID: 09:00 in Kranj, 14:00 in Alexandria */
+        CHECK(strstr(ics, "DTSTART;TZID=Europe/Ljubljana:20260915T090000\r\nDTEND;TZID=Europe/Ljubljana:20260915T103000\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART;TZID=America/New_York:20260827T140000\r\nDTEND;TZID=America/New_York:20260827T144500\r\n") != NULL);
+        /* each zone used gets a VTIMEZONE, ahead of the components */
+        CHECK(strstr(ics, "BEGIN:VTIMEZONE\r\nTZID:Europe/Ljubljana\r\n") != NULL);
+        CHECK(strstr(ics, "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n") != NULL);
+        CHECK(strstr(ics, "END:VTIMEZONE") < strstr(ics, "BEGIN:VEVENT"));
         CHECK(strstr(ics, "DTSTART;VALUE=DATE:20260828\r\nDTEND;VALUE=DATE:20260831\r\n") != NULL);
         CHECK(strstr(ics, "SUMMARY:Review\\; with\\, commas\\\\backslash\r\n") != NULL);
         CHECK(strstr(ics, "DESCRIPTION:Cankarjeva\\, first floor.\\nAsk about the draft.\r\n") != NULL);
@@ -209,8 +234,16 @@ int main(void)
                          "T 2026-09-07 Water plants\n  id: rrrr0003\n  repeat: daily every 3\n");
         long long now = (long long)civil_to_days(2026, 8, 27) * 86400;
         char *ics = ics_export(&st, now);
-        CHECK(strstr(ics, "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20261231\r\n") != NULL);
-        CHECK(strstr(ics, "EXDATE:20260916T080000Z\r\n") != NULL);          /* 10:00 CEST */
+        /* UNTIL is a UTC date-time with a timed DTSTART: 10:00 CET on 31 Dec is 09:00Z */
+        CHECK(strstr(ics, "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20261231T090000Z\r\n") != NULL);
+        CHECK(strstr(ics, "EXDATE;TZID=Europe/Ljubljana:20260916T100000\r\n") != NULL);
+        /* the series keeps 10:00 local across the October change: DTSTART is wall clock, not UTC */
+        CHECK(strstr(ics, "DTSTART;TZID=Europe/Ljubljana:20260902T100000\r\n") != NULL);
+        /* the VTIMEZONE carries this year's EU rules */
+        CHECK(strstr(ics, "BEGIN:DAYLIGHT\r\nDTSTART:20260329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\nEND:DAYLIGHT\r\n") != NULL);
+        CHECK(strstr(ics, "BEGIN:STANDARD\r\nDTSTART:20261025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\nEND:STANDARD\r\n") != NULL);
+        /* all-day and todo rules keep a DATE UNTIL */
+        CHECK(strstr(ics, "RRULE:FREQ=MONTHLY;BYDAY=2WE;COUNT=6\r\n") != NULL);
         CHECK(strstr(ics, "RRULE:FREQ=MONTHLY;BYDAY=2WE;COUNT=6\r\n") != NULL);
         CHECK(strstr(ics, "RRULE:FREQ=DAILY;INTERVAL=3\r\n") != NULL);
         store_t st2;
@@ -251,6 +284,143 @@ int main(void)
         CHECK(!strcmp(org, org2));
         free(ics); free(ics2); free(org); free(org2);
         store_free(&st); store_free(&st2); store_free(&st3);
+    }
+
+    /* ---- time zones: UNTIL across the UTC date line, US rules, a zone without DST ---- */
+    {
+        store_t st;
+        store_init(&st, "/nonexistent/tz.soon");
+        store_parse(&st, "place Duluth GA | 34.0029 -84.1446 | America/New_York\nplace Tokyo | 35.6762 139.6503 | Asia/Tokyo\nhome Duluth GA\n"
+                         "E 2026-10-05 21:00 1h Evening class\n  id: tttt0001\n  repeat: weekly mon until 2026-12-14\n\n"
+                         "E 2026-11-10 09:00 30m Tokyo call\n  id: tttt0002\n  at: Tokyo\n");
+        long long now = (long long)civil_to_days(2026, 8, 27) * 86400;
+        char *ics = ics_export(&st, now);
+        CHECK(strstr(ics, "DTSTART;TZID=America/New_York:20261005T210000\r\n") != NULL);
+        /* 21:00 EST on 14 Dec is 02:00Z on the 15th */
+        CHECK(strstr(ics, "UNTIL=20261215T020000Z\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART:20260308T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART:20261101T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\n") != NULL);
+        CHECK(strstr(ics, "TZID:Asia/Tokyo\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART;TZID=Asia/Tokyo:20261110T090000\r\n") != NULL);
+        /* back in: the until day is the local 14 Dec, not the UTC 15th */
+        store_t st2;
+        store_init(&st2, "/nonexistent/tz2.soon");
+        store_parse(&st2, "place Duluth GA | 34.0029 -84.1446 | America/New_York\nplace Tokyo | 35.6762 139.6503 | Asia/Tokyo\nhome Duluth GA\n");
+        import_report_t rep;
+        ics_import(&st2, ics, &rep);
+        CHECK_EQ(rep.added, 2);
+        CHECK_EQ(rep.warnings, 0);
+        item_t *e = by_id(&st2, "tttt0001");
+        CHECK(e && e->start == 21 * 60 && e->rep.until == civil_to_days(2026, 12, 14));
+        char *ics2 = ics_export(&st2, now);
+        CHECK(ics2 && strstr(ics2, "UNTIL=20261215T020000Z\r\n") != NULL);
+        item_t *tk = by_id(&st2, "tttt0002");
+        CHECK(tk && tk->day == civil_to_days(2026, 11, 10) && tk->start == 9 * 60);   /* stays 09:00 in Tokyo */
+        CHECK(ics2 && !strcmp(ics, ics2));
+        free(ics); free(ics2);
+        store_free(&st); store_free(&st2);
+    }
+
+    /* ---- an iPhone calendar: kept properties and alarms, a moved occurrence ---- */
+    {
+        char *ios = slurp("test/data/ios-series.ics");
+        CHECK(ios != NULL);
+        store_t st;
+        store_init(&st, "/nonexistent/ios.soon");
+        store_parse(&st, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n");
+        import_report_t rep;
+        ics_import(&st, ios ? ios : "", &rep);
+        CHECK_EQ(rep.added, 2);
+        CHECK_EQ(rep.warnings, 0);
+        CHECK_EQ(st.nitems, 2);
+        item_t *m = NULL, *o = NULL;
+        for (int i = 0; i < st.nitems; i++) {
+            if (!strcmp(st.items[i].title, "Weekly sync")) m = &st.items[i];
+            if (!strcmp(st.items[i].title, "Weekly sync (moved)")) o = &st.items[i];
+        }
+        CHECK(m && o);
+        if (m && o) {
+            /* the alarm's DESCRIPTION is not the event's */
+            CHECK(!strcmp(m->note, "Agenda in the shared doc"));
+            CHECK(m->start == 570 && m->rep.freq == REP_WEEKLY && m->rep.until == civil_to_days(2026, 11, 30));
+            /* the moved occurrence replaces 19 Oct on the series */
+            CHECK(item_skipped(m, civil_to_days(2026, 10, 19)));
+            CHECK(o->day == civil_to_days(2026, 10, 19) && o->start == 900 && o->dur == 60 && o->rep.freq == REP_NONE);
+            CHECK(o->extra && strstr(o->extra, "  series: 5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C"));
+            CHECK(o->extra && strstr(o->extra, "  recurrence-id: 2026-10-19"));
+            CHECK(m->extra && strstr(m->extra, "  ics: X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC"));
+            CHECK(m->extra && strstr(m->extra, "  ics: BEGIN:VALARM\n  ics: X-WR-ALARMUID:"));
+            CHECK(m->extra && !strstr(m->extra, "DTSTAMP") && !strstr(m->extra, "LAST-MODIFIED"));
+        }
+        /* the store file carries all of it */
+        char *text = store_serialize(&st);
+        store_t st1;
+        store_init(&st1, "/nonexistent/ios1.soon");
+        store_parse(&st1, text);
+        long long now = (long long)civil_to_days(2026, 9, 20) * 86400;
+        char *ics = ics_export(&st1, now);
+        CHECK(count_of(ics, "UID:5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C\r\n") == 2);
+        CHECK(strstr(ics, "RECURRENCE-ID;TZID=Europe/Ljubljana:20261019T093000\r\n") != NULL);
+        CHECK(strstr(ics, "EXDATE") == NULL);                 /* replaced, not removed */
+        CHECK(strstr(ics, "BEGIN:VALARM\r\nX-WR-ALARMUID:0A1B2C3D-0000-4000-8000-000000000001\r\n") != NULL);
+        CHECK(strstr(ics, "TRIGGER:-PT15M\r\nATTACH;VALUE=URI:Chord\r\nACTION:AUDIO\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n") != NULL);
+        CHECK(strstr(ics, "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC\r\n") != NULL);
+        CHECK(strstr(ics, "SEQUENCE:1\r\n") != NULL && strstr(ics, "CREATED:20260901T080000Z\r\n") != NULL);
+        /* soon's ids are not leaked as UIDs for foreign items */
+        CHECK(strstr(ics, "UID:soon-") == NULL);
+        /* idempotent: re-import into the same store changes nothing, a fresh store gives the same file */
+        ics_import(&st1, ics, &rep);
+        CHECK_EQ(rep.added, 0);
+        CHECK_EQ(rep.updated, 2);
+        CHECK_EQ(st1.nitems, 2);
+        char *ics2 = ics_export(&st1, now);
+        CHECK(!strcmp(ics, ics2));
+        store_t st2;
+        store_init(&st2, "/nonexistent/ios2.soon");
+        store_parse(&st2, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n");
+        ics_import(&st2, ics, &rep);
+        CHECK_EQ(st2.nitems, 2);
+        char *ics3 = ics_export(&st2, now);
+        CHECK(!strcmp(ics, ics3));
+        /* deleting the series takes its moved occurrence with it */
+        for (int i = 0; i < st2.nitems; i++) if (!strcmp(st2.items[i].title, "Weekly sync")) { store_delete_series(&st2, i); break; }
+        CHECK_EQ(st2.nitems, 0);
+        free(ios); free(text); free(ics); free(ics2); free(ics3);
+        store_free(&st); store_free(&st1); store_free(&st2);
+    }
+
+    /* ---- soon-only fields: place coordinates, per-occurrence done, kept complex rules ---- */
+    {
+        store_t st;
+        store_init(&st, "/nonexistent/x.soon");
+        store_parse(&st, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nplace Tokyo | 35.6762 139.6503 | Asia/Tokyo\nhome Kranj\n"
+                         "E 2026-11-10 09:00 30m Tokyo call\n  id: xxxx0001\n  at: Tokyo\n  pri: 2\n  who: Aljoša\n\n"
+                         "T 2026-09-07 Water plants\n  id: xxxx0002\n  repeat: weekly mon thu\n  done: 2026-09-10 08:15\n\n"
+                         "E 2026-09-30 10:00 1h Last weekday\n  id: xxxx0003\n  rrule: FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\n");
+        long long now = (long long)civil_to_days(2026, 9, 1) * 86400;
+        char *ics = ics_export(&st, now);
+        CHECK(strstr(ics, "X-SOON-PLACE:35.6762 139.6503 Asia/Tokyo\r\n") != NULL);
+        CHECK(strstr(ics, "PRIORITY:3\r\n") != NULL);               /* events carry priority too */
+        CHECK(strstr(ics, "X-SOON-DONE:2026-09-10 08:15\r\nSTATUS:NEEDS-ACTION\r\n") != NULL);
+        CHECK(strstr(ics, "COMPLETED:") == NULL);                    /* the series is not complete */
+        CHECK(strstr(ics, "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\r\n") != NULL);
+        /* another machine that has never heard of Tokyo */
+        store_t st2;
+        store_init(&st2, "/nonexistent/x2.soon");
+        store_parse(&st2, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n");
+        import_report_t rep;
+        ics_import(&st2, ics, &rep);
+        const place_t *tk = store_find_place(&st2, "Tokyo");
+        CHECK(tk && tk->zone && !strcmp(tk->zone, "Asia/Tokyo") && tk->lat > 35.67 && tk->lat < 35.68);
+        item_t *c = by_id(&st2, "xxxx0001");
+        CHECK(c && c->start == 540 && c->day == civil_to_days(2026, 11, 10) && c->pri == 2 && !strcmp(c->who, "Aljoša"));
+        item_t *w = by_id(&st2, "xxxx0002");
+        CHECK(w && w->done_day == civil_to_days(2026, 9, 10) && w->done_min == 495 && w->rep.freq == REP_WEEKLY);
+        CHECK(w && !todo_done_on(w, civil_to_days(2026, 9, 14)) && todo_done_on(w, civil_to_days(2026, 9, 10)));
+        char *ics2 = ics_export(&st2, now);
+        CHECK(!strcmp(ics, ics2));
+        free(ics); free(ics2);
+        store_free(&st); store_free(&st2);
     }
 
     /* ---- contacts and vCard ---- */
