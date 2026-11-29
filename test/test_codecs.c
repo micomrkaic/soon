@@ -125,10 +125,13 @@ int main(void)
         long long now = (long long)civil_to_days(2026, 8, 27) * 86400 + 12 * 3600;
         char *ics = ics_export(&st, now);
         CHECK(strstr(ics, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n") != NULL);
-        /* 09:00 in Kranj (CEST) is 07:00Z; the event is in Kranj so its zone applies */
-        CHECK(strstr(ics, "DTSTART:20260915T070000Z\r\nDTEND:20260915T083000Z\r\n") != NULL);
-        /* 14:00 in Alexandria (EDT) is 18:00Z */
-        CHECK(strstr(ics, "DTSTART:20260827T180000Z\r\nDTEND:20260827T184500Z\r\n") != NULL);
+        /* wall clock of the event's zone with a TZID: 09:00 in Kranj, 14:00 in Alexandria */
+        CHECK(strstr(ics, "DTSTART;TZID=Europe/Ljubljana:20260915T090000\r\nDTEND;TZID=Europe/Ljubljana:20260915T103000\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART;TZID=America/New_York:20260827T140000\r\nDTEND;TZID=America/New_York:20260827T144500\r\n") != NULL);
+        /* each zone used gets a VTIMEZONE, ahead of the components */
+        CHECK(strstr(ics, "BEGIN:VTIMEZONE\r\nTZID:Europe/Ljubljana\r\n") != NULL);
+        CHECK(strstr(ics, "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n") != NULL);
+        CHECK(strstr(ics, "END:VTIMEZONE") < strstr(ics, "BEGIN:VEVENT"));
         CHECK(strstr(ics, "DTSTART;VALUE=DATE:20260828\r\nDTEND;VALUE=DATE:20260831\r\n") != NULL);
         CHECK(strstr(ics, "SUMMARY:Review\\; with\\, commas\\\\backslash\r\n") != NULL);
         CHECK(strstr(ics, "DESCRIPTION:Cankarjeva\\, first floor.\\nAsk about the draft.\r\n") != NULL);
@@ -209,8 +212,16 @@ int main(void)
                          "T 2026-09-07 Water plants\n  id: rrrr0003\n  repeat: daily every 3\n");
         long long now = (long long)civil_to_days(2026, 8, 27) * 86400;
         char *ics = ics_export(&st, now);
-        CHECK(strstr(ics, "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20261231\r\n") != NULL);
-        CHECK(strstr(ics, "EXDATE:20260916T080000Z\r\n") != NULL);          /* 10:00 CEST */
+        /* UNTIL is a UTC date-time with a timed DTSTART: 10:00 CET on 31 Dec is 09:00Z */
+        CHECK(strstr(ics, "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20261231T090000Z\r\n") != NULL);
+        CHECK(strstr(ics, "EXDATE;TZID=Europe/Ljubljana:20260916T100000\r\n") != NULL);
+        /* the series keeps 10:00 local across the October change: DTSTART is wall clock, not UTC */
+        CHECK(strstr(ics, "DTSTART;TZID=Europe/Ljubljana:20260902T100000\r\n") != NULL);
+        /* the VTIMEZONE carries this year's EU rules */
+        CHECK(strstr(ics, "BEGIN:DAYLIGHT\r\nDTSTART:20260329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\nEND:DAYLIGHT\r\n") != NULL);
+        CHECK(strstr(ics, "BEGIN:STANDARD\r\nDTSTART:20261025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\nEND:STANDARD\r\n") != NULL);
+        /* all-day and todo rules keep a DATE UNTIL */
+        CHECK(strstr(ics, "RRULE:FREQ=MONTHLY;BYDAY=2WE;COUNT=6\r\n") != NULL);
         CHECK(strstr(ics, "RRULE:FREQ=MONTHLY;BYDAY=2WE;COUNT=6\r\n") != NULL);
         CHECK(strstr(ics, "RRULE:FREQ=DAILY;INTERVAL=3\r\n") != NULL);
         store_t st2;
@@ -251,6 +262,41 @@ int main(void)
         CHECK(!strcmp(org, org2));
         free(ics); free(ics2); free(org); free(org2);
         store_free(&st); store_free(&st2); store_free(&st3);
+    }
+
+    /* ---- time zones: UNTIL across the UTC date line, US rules, a zone without DST ---- */
+    {
+        store_t st;
+        store_init(&st, "/nonexistent/tz.soon");
+        store_parse(&st, "place Duluth GA | 34.0029 -84.1446 | America/New_York\nplace Tokyo | 35.6762 139.6503 | Asia/Tokyo\nhome Duluth GA\n"
+                         "E 2026-10-05 21:00 1h Evening class\n  id: tttt0001\n  repeat: weekly mon until 2026-12-14\n\n"
+                         "E 2026-11-10 09:00 30m Tokyo call\n  id: tttt0002\n  at: Tokyo\n");
+        long long now = (long long)civil_to_days(2026, 8, 27) * 86400;
+        char *ics = ics_export(&st, now);
+        CHECK(strstr(ics, "DTSTART;TZID=America/New_York:20261005T210000\r\n") != NULL);
+        /* 21:00 EST on 14 Dec is 02:00Z on the 15th */
+        CHECK(strstr(ics, "UNTIL=20261215T020000Z\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART:20260308T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART:20261101T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\n") != NULL);
+        CHECK(strstr(ics, "TZID:Asia/Tokyo\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\n") != NULL);
+        CHECK(strstr(ics, "DTSTART;TZID=Asia/Tokyo:20261110T090000\r\n") != NULL);
+        /* back in: the until day is the local 14 Dec, not the UTC 15th */
+        store_t st2;
+        store_init(&st2, "/nonexistent/tz2.soon");
+        store_parse(&st2, "place Duluth GA | 34.0029 -84.1446 | America/New_York\nplace Tokyo | 35.6762 139.6503 | Asia/Tokyo\nhome Duluth GA\n");
+        import_report_t rep;
+        ics_import(&st2, ics, &rep);
+        CHECK_EQ(rep.added, 2);
+        CHECK_EQ(rep.warnings, 0);
+        item_t *e = by_id(&st2, "tttt0001");
+        CHECK(e && e->start == 21 * 60 && e->rep.until == civil_to_days(2026, 12, 14));
+        char *ics2 = ics_export(&st2, now);
+        CHECK(ics2 && strstr(ics2, "UNTIL=20261215T020000Z\r\n") != NULL);
+        item_t *tk = by_id(&st2, "tttt0002");
+        CHECK(tk && tk->day == civil_to_days(2026, 11, 10) && tk->start == 9 * 60);   /* stays 09:00 in Tokyo */
+        CHECK(ics2 && !strcmp(ics, ics2));
+        free(ics); free(ics2);
+        store_free(&st); store_free(&st2);
     }
 
     /* ---- contacts and vCard ---- */

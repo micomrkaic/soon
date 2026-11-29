@@ -275,7 +275,8 @@ writes one.
     soon export org [FILE]     org-mode: TODO/DONE headlines with SCHEDULED,
                                DEADLINE and CLOSED, events as active timestamps,
                                :ID: :LOCATION: :WHO: properties, notes as body
-    soon export ics [FILE]     iCalendar: VEVENT (UTC times, DATE for all-day)
+    soon export ics [FILE]     iCalendar: VEVENT (local time with TZID and a
+                               VTIMEZONE, DATE for all-day)
                                and VTODO, UID, categories, description
     soon export vcf [FILE]     vCard 3.0
     soon import org|ics|vcf FILE
