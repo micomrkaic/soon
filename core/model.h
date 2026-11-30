@@ -109,6 +109,16 @@ bool model_parse_place_spec(const char *s, char *name, size_t nn, double *lat, d
 
 int  store_add_item(store_t *st, const item_t *tmpl); /* copies tmpl, assigns id; returns index */
 void store_delete_item(store_t *st, int idx);
+/* One occurrence of a repeating item as an item of its own: `out` gets a copy of the
+ * series on `day` (no repeat, no skips, the done state of that occurrence, a multi-day
+ * span moved along) with `series:` and `recurrence-id:` fields naming the series and
+ * the day. Nothing in the store changes; the caller edits the copy and commits it with
+ * store_add_override. False when the item does not repeat or does not occur on day. */
+bool item_occurrence_copy(const item_t *series, daynum_t day, item_t *out);
+/* add the copy as the occurrence's replacement: a skip on the series for its original
+ * day, and the item. Returns the new item's index, -1 on failure. */
+int  store_add_override(store_t *st, int series_idx, const item_t *ov);
+
 /* delete a series and the items that override single occurrences of it (`series:` its uid) */
 void store_delete_series(store_t *st, int idx);
 

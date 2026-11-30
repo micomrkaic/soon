@@ -222,8 +222,14 @@ weekly, every 2 weeks, monthly, monthly on the same weekday, yearly, and
 monthly [15 | 2nd wed | last fri]|yearly`, with `every N`, and `until DATE`
 or `count N`. "Repeat until" is the end of the series. Occurrences appear
 everywhere a day is shown; a 31st-of-month rule skips short months, as
-RFC 5545 does. Deleting a repeating item asks whether to remove only that
-occurrence (a `skip:` line) or the whole series. A repeating todo has one
+RFC 5545 does. Deleting, editing (`e`) or moving (`m`) a repeating item
+asks whether to change only the occurrence under the cursor or the whole
+series. Deleting one occurrence adds a `skip:` line; editing or moving one
+makes it an item of its own that stands in for that day (`series:` and
+`recurrence-id:` in FORMAT.md), in its own form without the Repeat fields,
+so you can move this week's meeting to 15:00 and leave the rest alone.
+Calendars that sync with soon see it as a changed occurrence
+(`RECURRENCE-ID`), and deleting the series deletes it too. A repeating todo has one
 done state per occurrence: `x` marks the shown day, and earlier
 occurrences count as done too; the details panel shows the rule and the
 next date. ICS export writes RRULE/EXDATE and import reads FREQ, INTERVAL,
@@ -384,6 +390,5 @@ Working: all five views, agenda panel, forms with calendar picker, navigation,
 add/edit/delete of events and todos, location timeline, sun panel, autosave,
 resize, Unicode names.
 
-Not yet: comment preservation in the store file, the wasm build, editing a
-single occurrence of a series differently from the rest from inside soon
-(occurrences changed elsewhere are read and kept), contacts over CardDAV.
+Not yet: comment preservation in the store file, the wasm build, contacts
+over CardDAV.

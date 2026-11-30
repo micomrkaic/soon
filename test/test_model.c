@@ -363,5 +363,55 @@ int main(void)
         free(txt);
         store_free(&s);
     }
+    /* one occurrence of a series made an item of its own */
+    {
+        store_t s;
+        store_init(&s, "/nonexistent/o.soon");
+        store_parse(&s, "E 2026-12-07 09:30 1h Weekly sync\n  id: oooo0001\n  repeat: weekly mon\n  tags: work\n  note: Agenda in the doc\n  ics: BEGIN:VALARM\n  ics: TRIGGER:-PT15M\n  ics: END:VALARM\n  uid: 5E1B-series\n\n"
+                        "T 2026-12-01 Water plants\n  id: oooo0002\n  repeat: weekly tue fri\n  done: 2026-12-04 08:00\n\n"
+                        "E 2026-12-14 * Ski week\n  id: oooo0003\n  until: 2026-12-18\n  repeat: yearly\n");
+        item_t ov;
+        CHECK(!item_occurrence_copy(&s.items[0], civil_to_days(2026, 12, 8), &ov));   /* a Tuesday: no occurrence */
+        CHECK(item_occurrence_copy(&s.items[0], civil_to_days(2026, 12, 14), &ov));
+        CHECK(ov.day == civil_to_days(2026, 12, 14) && ov.start == 570 && ov.dur == 60 && ov.rep.freq == REP_NONE && ov.nskips == 0);
+        CHECK(!strcmp(ov.title, "Weekly sync") && !strcmp(ov.tags, "work") && !strcmp(ov.note, "Agenda in the doc"));
+        CHECK(ov.extra && strstr(ov.extra, "  series: 5E1B-series\n  recurrence-id: 2026-12-14"));
+        CHECK(ov.extra && strstr(ov.extra, "  ics: TRIGGER:-PT15M") && !strstr(ov.extra, "  uid:"));
+        CHECK_EQ(ov.id[0], 0);
+        /* edited and committed: the series skips the day, the copy stands in for it */
+        ov.start = 15 * 60;
+        store_set_str(&ov.title, "Weekly sync (moved)");
+        int k = store_add_override(&s, 0, &ov);
+        CHECK(k >= 0);
+        CHECK(item_skipped(&s.items[0], civil_to_days(2026, 12, 14)));
+        int ix[8];
+        int nd = store_day_items(&s, civil_to_days(2026, 12, 14), ix, 8), moved = 0, orig = 0;
+        for (int j = 0; j < nd; j++) {
+            if (!strcmp(s.items[ix[j]].title, "Weekly sync (moved)") && s.items[ix[j]].start == 900) moved++;
+            if (!strcmp(s.items[ix[j]].title, "Weekly sync")) orig++;
+        }
+        CHECK(moved == 1 && orig == 0);
+        CHECK_EQ(store_day_items(&s, civil_to_days(2026, 12, 21), ix, 8), 1);
+        CHECK(!strcmp(s.items[ix[0]].title, "Weekly sync"));
+        free(ov.title); free(ov.at); free(ov.tags); free(ov.note); free(ov.who); free(ov.status); free(ov.extra);
+        /* an occurrence already replaced is not offered again */
+        CHECK(!item_occurrence_copy(&s.items[0], civil_to_days(2026, 12, 14), &ov));
+        /* a todo occurrence keeps its own done state */
+        CHECK(item_occurrence_copy(&s.items[1], civil_to_days(2026, 12, 4), &ov));
+        CHECK(ov.kind == ITEM_TODO && ov.done_day == civil_to_days(2026, 12, 4) && ov.due < 0);
+        CHECK(ov.extra && strstr(ov.extra, "  series: soon-oooo0002"));
+        free(ov.title); free(ov.extra);
+        CHECK(item_occurrence_copy(&s.items[1], civil_to_days(2026, 12, 8), &ov));
+        CHECK_EQ(ov.done_day, -1);
+        free(ov.title); free(ov.extra);
+        /* a multi-day span moves with its occurrence */
+        CHECK(item_occurrence_copy(&s.items[2], civil_to_days(2027, 12, 14), &ov));
+        CHECK(ov.day == civil_to_days(2027, 12, 14) && ov.until == civil_to_days(2027, 12, 18));
+        free(ov.title); free(ov.extra);
+        /* deleting the series takes the replaced occurrence along */
+        store_delete_series(&s, 0);
+        for (int j = 0; j < s.nitems; j++) CHECK(strcmp(s.items[j].title, "Weekly sync (moved)") != 0);
+        store_free(&s);
+    }
     CHECK_DONE("model");
 }
