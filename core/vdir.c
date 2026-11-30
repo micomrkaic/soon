@@ -41,18 +41,8 @@
 #include <time.h>
 #include <unistd.h>
 #include "codecs.h"
+#include "fsutil.h"
 #include "text.h"
-
-#if defined(__APPLE__)
-#define MTIME_NS(s) ((long long)(s).st_mtimespec.tv_sec * 1000000000LL + (s).st_mtimespec.tv_nsec)
-#else
-#define MTIME_NS(s) ((long long)(s).st_mtim.tv_sec * 1000000000LL + (s).st_mtim.tv_nsec)
-#endif
-
-typedef struct {
-    bool exists;
-    long long ino, size, mtime;
-} fsig_t;
 
 typedef struct {
     char *uid;        /* "" for a file holding no event or todo: never touched */
@@ -77,71 +67,14 @@ typedef struct {
 
 static vdir_t *VD(store_t *st) { return (vdir_t *)st->be_state; }
 
-bool vdir_is_dir(const char *path)
-{
-    struct stat sb;
-    return stat(path, &sb) == 0 && S_ISDIR(sb.st_mode);
-}
+bool vdir_is_dir(const char *path) { return fs_is_dir(path); }
 
 /* ---------- files ---------- */
 
-static fsig_t sig_of(const char *path)
-{
-    fsig_t s = { false, 0, 0, 0 };
-    struct stat sb;
-    if (stat(path, &sb) == 0) { s.exists = true; s.ino = (long long)sb.st_ino; s.size = (long long)sb.st_size; s.mtime = MTIME_NS(sb); }
-    return s;
-}
 
-static bool sig_eq(fsig_t a, fsig_t b)
-{
-    return a.exists == b.exists && (!a.exists || (a.ino == b.ino && a.size == b.size && a.mtime == b.mtime));
-}
 
-static char *slurp(const char *path)
-{
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    sbuf_t b = { 0, 0, 0 };
-    char chunk[8192];
-    size_t n;
-    while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) sb_put(&b, chunk, n);
-    bool err = ferror(f) != 0;
-    fclose(f);
-    if (err) { free(b.s); return NULL; }
-    return b.s ? b.s : xstrdup("");
-}
 
-/* write next to the target under a dot name (ignored by readers), fsync, rename over it */
-static int write_atomic(const char *path, const char *text)
-{
-    char tmp[2200];
-    const char *slash = strrchr(path, '/');
-    int tl = slash ? snprintf(tmp, sizeof tmp, "%.*s/.%s.%ld.tmp", (int)(slash - path), path, slash + 1, (long)getpid())
-                  : snprintf(tmp, sizeof tmp, ".%s.%ld.tmp", path, (long)getpid());
-    if (tl < 0 || (size_t)tl >= sizeof tmp) { errno = ENAMETOOLONG; return -1; }   /* never a cut-short name */
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) return -1;
-    size_t len = strlen(text), off = 0;
-    while (off < len) {
-        ssize_t k = write(fd, text + off, len - off);
-        if (k < 0) { if (errno == EINTR) continue; close(fd); unlink(tmp); return -1; }
-        off += (size_t)k;
-    }
-    if (fsync(fd) != 0) { close(fd); unlink(tmp); return -1; }
-    if (close(fd) != 0) { unlink(tmp); return -1; }
-    if (rename(tmp, path) != 0) { int e = errno; unlink(tmp); errno = e; return -1; }
-    return 0;
-}
 
-static void mkdir_p(const char *path)
-{
-    char buf[2048];
-    snprintf(buf, sizeof buf, "%s", path);
-    for (char *p = buf + 1; *p; p++)
-        if (*p == '/') { *p = 0; mkdir(buf, 0755); *p = '/'; }
-    mkdir(buf, 0755);
-}
 
 static void path_in(const store_t *st, const char *coll, const char *name, char *out, size_t n)
 {
@@ -297,8 +230,8 @@ static void load_file(store_t *st, vdir_t *vd, const char *coll, const char *nam
 {
     char path[2048];
     path_in(st, coll, name, path, sizeof path);
-    fsig_t sig = sig_of(path);
-    char *text = slurp(path);
+    fsig_t sig = fs_sig(path);
+    char *text = fs_slurp(path);
     if (!f) f = vf_add(vd, coll, name);
     if (!f) { free(text); return; }
     free(f->known); f->known = NULL;
@@ -353,40 +286,8 @@ static void load_file(store_t *st, vdir_t *vd, const char *coll, const char *nam
     free(idx);
 }
 
-static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-/* sorted names in dir: subdirectories (want_dirs) or *.ics files; none starting with '.' */
-static int list_dir(const char *dir, bool want_dirs, char ***out)
-{
-    *out = NULL;
-    DIR *d = opendir(dir);
-    if (!d) return 0;
-    int n = 0, cap = 0;
-    char **v = NULL;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        if (e->d_name[0] == '.') continue;
-        char p[2048];
-        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-        struct stat sb;
-        if (stat(p, &sb) != 0) continue;
-        if (want_dirs ? !S_ISDIR(sb.st_mode) : !S_ISREG(sb.st_mode)) continue;
-        size_t L = strlen(e->d_name);
-        if (!want_dirs && (L < 5 || strcmp(e->d_name + L - 4, ".ics") != 0)) continue;
-        if (n == cap) { cap = cap ? cap * 2 : 32; char **q = realloc(v, (size_t)cap * sizeof *q); if (!q) break; v = q; }
-        v[n++] = xstrdup(e->d_name);
-    }
-    closedir(d);
-    if (n > 1) qsort(v, (size_t)n, sizeof *v, cmp_str);
-    *out = v;
-    return n;
-}
 
-static void free_list(char **v, int n)
-{
-    for (int i = 0; i < n; i++) free(v[i]);
-    free(v);
-}
 
 /* ---------- soon.meta ---------- */
 
@@ -396,8 +297,8 @@ static void load_meta(store_t *st, vdir_t *vd)
 {
     char p[2048];
     meta_path(st, p, sizeof p);
-    vd->meta_sig = sig_of(p);
-    char *text = slurp(p);
+    vd->meta_sig = fs_sig(p);
+    char *text = fs_slurp(p);
     if (text) { store_parse(st, text); free(text); }
     free(vd->meta_known);
     vd->meta_known = store_serialize_meta(st);
@@ -409,9 +310,9 @@ const char *vdir_default_collection(const store_t *st)
 {
     static char name[256];
     char **v;
-    int n = list_dir(st->path, true, &v);
+    int n = fs_list(st->path, true, ".ics", &v);
     snprintf(name, sizeof name, "%s", n ? v[0] : "agenda");
-    free_list(v, n);
+    fs_free_list(v, n);
     return name;
 }
 
@@ -420,60 +321,38 @@ static int be_load(store_t *st)
     vdir_t *vd = VD(st);
     load_meta(st, vd);
     char **colls;
-    int nc = list_dir(st->path, true, &colls);
+    int nc = fs_list(st->path, true, ".ics", &colls);
     /* places and the timeline first: reading an event needs the zone of its day */
     for (int c = 0; c < nc; c++) {
         char p[2048];
         path_in(st, colls[c], META_NAME, p, sizeof p);
-        if (sig_of(p).exists) load_file(st, vd, colls[c], META_NAME, NULL);
+        if (fs_sig(p).exists) load_file(st, vd, colls[c], META_NAME, NULL);
     }
     for (int c = 0; c < nc; c++) {
         char dir[2048], **files;
         path_in(st, colls[c], NULL, dir, sizeof dir);
-        int nfi = list_dir(dir, false, &files);
+        int nfi = fs_list(dir, false, ".ics", &files);
         for (int i = 0; i < nfi; i++) if (!vf_by_name(vd, colls[c], files[i])) load_file(st, vd, colls[c], files[i], NULL);
-        free_list(files, nfi);
+        fs_free_list(files, nfi);
     }
-    free_list(colls, nc);
+    fs_free_list(colls, nc);
     st->dirty = false;
     return 0;
 }
 
-/* a new item gets a full random UID, so items made on different machines never collide */
-static void new_uid(char *out, size_t n)
+
+static bool name_taken(void *ctx, const char *name)
 {
-    unsigned char r[16];
-    bool ok = false;
-    int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) { ok = read(fd, r, sizeof r) == (ssize_t)sizeof r; close(fd); }
-    if (!ok) {
-        unsigned long long x = (unsigned long long)time(NULL) ^ ((unsigned long long)getpid() << 32) ^ (unsigned long long)clock();
-        for (int i = 0; i < 16; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; r[i] = (unsigned char)x; }
-    }
-    r[6] = (unsigned char)((r[6] & 0x0f) | 0x40);   /* version 4 */
-    r[8] = (unsigned char)((r[8] & 0x3f) | 0x80);   /* variant */
-    snprintf(out, n, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-             r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+    void **c = ctx;
+    return vf_by_name((vdir_t *)c[0], (const char *)c[1], name) != NULL;
 }
 
-/* a file name for a UID: its safe characters, ".ics", unique in the collection */
 static void name_for(store_t *st, vdir_t *vd, const char *coll, const char *uid, char *out, size_t n)
 {
-    char base[200];
-    size_t k = 0;
-    for (const char *p = uid; *p && k + 1 < sizeof base; p++) {
-        char c = *p;
-        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '@';
-        base[k++] = ok ? c : '_';
-    }
-    base[k] = 0;
-    if (!k || base[0] == '.') { base[0] = 'x'; if (!k) base[1] = 0; }
-    for (int i = 0;; i++) {
-        if (i) snprintf(out, n, "%s-%d.ics", base, i); else snprintf(out, n, "%s.ics", base);
-        char p[2048];
-        path_in(st, coll, out, p, sizeof p);
-        if (!vf_by_name(vd, coll, out) && !sig_of(p).exists) return;
-    }
+    char dir[2048];
+    path_in(st, coll, NULL, dir, sizeof dir);
+    void *ctx[2] = { vd, (void *)coll };
+    fs_name_for(dir, uid, ".ics", name_taken, ctx, out, n);
 }
 
 /* keep what we meant to write, then take the file as it is now */
@@ -481,14 +360,14 @@ static void conflict(store_t *st, vfile_t *f, const char *ours)
 {
     char dir[2048], p[2600];
     snprintf(dir, sizeof dir, "%s.conflicts", st->path);
-    mkdir_p(dir);
+    fs_mkdir_p(dir);
     time_t t = time(NULL);
     struct tm tm;
     localtime_r(&t, &tm);
     char ts[32];
     strftime(ts, sizeof ts, "%Y%m%d-%H%M%S", &tm);
     snprintf(p, sizeof p, "%s/%s-%s", dir, ts, f->name);
-    write_atomic(p, ours);
+    fs_write_atomic(p, ours);
     notice(st, f->name, " changed on disk meanwhile: kept that, yours is in ", p, (char *)NULL);
 }
 
@@ -496,7 +375,7 @@ static int be_save(store_t *st)
 {
     vdir_t *vd = VD(st);
     int rc = 0, saved_errno = 0;
-    mkdir_p(st->path);
+    fs_mkdir_p(st->path);
 
     /* new items get a UID of their own; moved occurrences travel under their series' */
     for (int i = 0; i < st->nitems; i++) {
@@ -506,7 +385,7 @@ static int be_save(store_t *st)
         item_uid(it, u, sizeof u);
         if (vf_by_uid(vd, u)) continue;
         char fresh[64], line[80];
-        new_uid(fresh, sizeof fresh);
+        fs_new_uuid(fresh, sizeof fresh);
         snprintf(line, sizeof line, "  uid: %s", fresh);
         str_append_line(&it->extra, line);
     }
@@ -532,29 +411,29 @@ static int be_save(store_t *st)
             if (!defcoll) { snprintf(defbuf, sizeof defbuf, "%s", vdir_default_collection(st)); defcoll = defbuf; }
             char dir[2048], name[256];
             path_in(st, defcoll, NULL, dir, sizeof dir);
-            mkdir_p(dir);
+            fs_mkdir_p(dir);
             name_for(st, vd, defcoll, g, name, sizeof name);
             path_in(st, defcoll, name, path, sizeof path);
-            if (write_atomic(path, text) != 0) { rc = -1; saved_errno = errno; free(text); free(norm); continue; }
+            if (fs_write_atomic(path, text) != 0) { rc = -1; saved_errno = errno; free(text); free(norm); continue; }
             f = vf_add(vd, defcoll, name);
-            if (f) { free(f->uid); f->uid = xstrdup(g); f->known = norm; norm = NULL; f->sig = sig_of(path); f->seen = true; }
+            if (f) { free(f->uid); f->uid = xstrdup(g); f->known = norm; norm = NULL; f->sig = fs_sig(path); f->seen = true; }
             free(text); free(norm);
             continue;
         }
         f->seen = true;
         if (f->known && !strcmp(norm, f->known)) { free(text); free(norm); continue; }
         path_in(st, f->coll, f->name, path, sizeof path);
-        if (!sig_eq(sig_of(path), f->sig)) {
+        if (!fs_sig_eq(fs_sig(path), f->sig)) {
             conflict(st, f, text);
             reload = realloc(reload, (size_t)(nreload + 1) * sizeof *reload);
             if (reload) reload[nreload++] = xstrdup(f->uid);
             free(text); free(norm);
             continue;
         }
-        if (write_atomic(path, text) != 0) { rc = -1; saved_errno = errno; free(text); free(norm); continue; }
+        if (fs_write_atomic(path, text) != 0) { rc = -1; saved_errno = errno; free(text); free(norm); continue; }
         free(f->known);
         f->known = norm;
-        f->sig = sig_of(path);
+        f->sig = fs_sig(path);
         free(text);
     }
     groups_free(st, &gr);
@@ -565,9 +444,9 @@ static int be_save(store_t *st)
         if (f->seen) continue;
         char path[2048];
         path_in(st, f->coll, f->name, path, sizeof path);
-        fsig_t cur = sig_of(path);
+        fsig_t cur = fs_sig(path);
         if (!cur.exists) { vf_drop(vd, f); continue; }
-        if (sig_eq(cur, f->sig)) { if (unlink(path) == 0 || errno == ENOENT) vf_drop(vd, f); else { rc = -1; saved_errno = errno; } continue; }
+        if (fs_sig_eq(cur, f->sig)) { if (unlink(path) == 0 || errno == ENOENT) vf_drop(vd, f); else { rc = -1; saved_errno = errno; } continue; }
         notice(st, f->name, " changed on disk after you deleted it here: kept it", (char *)NULL);
         reload = realloc(reload, (size_t)(nreload + 1) * sizeof *reload);
         if (reload) reload[nreload++] = xstrdup(f->uid);
@@ -595,23 +474,23 @@ static int be_save(store_t *st)
         }
         char dir[2048];
         path_in(st, coll, NULL, dir, sizeof dir);
-        mkdir_p(dir);
+        fs_mkdir_p(dir);
         path_in(st, coll, name, path, sizeof path);
         vfile_t *f = vf_by_name(vd, coll, name);
         char *text = ics_journal(META_UID, "soon: places and location timeline", meta, (long long)time(NULL));
-        if (f && !sig_eq(sig_of(path), f->sig)) {
+        if (f && !fs_sig_eq(fs_sig(path), f->sig)) {
             conflict(st, f, text);              /* another machine moved you meanwhile: theirs */
             load_file(st, vd, coll, name, f);
             free(meta);
-        } else if (write_atomic(path, text) != 0) { rc = -1; saved_errno = errno; free(meta); }
+        } else if (fs_write_atomic(path, text) != 0) { rc = -1; saved_errno = errno; free(meta); }
         else {
             if (!f) f = vf_add(vd, coll, name);
-            if (f) { f->sig = sig_of(path); f->seen = true; }
+            if (f) { f->sig = fs_sig(path); f->seen = true; }
             free(vd->meta_known); vd->meta_known = meta;
             if (!vd->jcoll) { vd->jcoll = xstrdup(coll); vd->jname = xstrdup(name); }
             char old[2048];
             meta_path(st, old, sizeof old);
-            if (unlink(old) == 0) vd->meta_sig = sig_of(old);   /* soon.meta now lives in the calendar */
+            if (unlink(old) == 0) vd->meta_sig = fs_sig(old);   /* soon.meta now lives in the calendar */
         }
         free(text);
     } else free(meta);
@@ -628,25 +507,25 @@ static int be_refresh(store_t *st)
     for (int i = 0; i < vd->nf; i++) vd->f[i].seen = false;
 
     char **colls;
-    int nc = list_dir(st->path, true, &colls);
+    int nc = fs_list(st->path, true, ".ics", &colls);
     for (int c = 0; c < nc; c++) {
         char dir[2048], **files;
         path_in(st, colls[c], NULL, dir, sizeof dir);
-        int nfi = list_dir(dir, false, &files);
+        int nfi = fs_list(dir, false, ".ics", &files);
         for (int i = 0; i < nfi; i++) {
             vfile_t *f = vf_by_name(vd, colls[c], files[i]);
             char path[2048];
             path_in(st, colls[c], files[i], path, sizeof path);
             if (!f) { load_file(st, vd, colls[c], files[i], NULL); changes++; continue; }
             f->seen = true;
-            if (sig_eq(sig_of(path), f->sig)) continue;
+            if (fs_sig_eq(fs_sig(path), f->sig)) continue;
             if (f->uid[0]) group_remove(st, f->uid);
             load_file(st, vd, colls[c], files[i], f);
             changes++;
         }
-        free_list(files, nfi);
+        fs_free_list(files, nfi);
     }
-    free_list(colls, nc);
+    fs_free_list(colls, nc);
     for (int i = vd->nf - 1; i >= 0; i--) {
         if (vd->f[i].seen) continue;
         if (vd->jcoll && !strcmp(vd->f[i].coll, vd->jcoll) && !strcmp(vd->f[i].name, vd->jname)) {
@@ -659,7 +538,7 @@ static int be_refresh(store_t *st)
 
     char p[2048];
     meta_path(st, p, sizeof p);
-    if (!vd->jcoll && !sig_eq(sig_of(p), vd->meta_sig)) {
+    if (!vd->jcoll && !fs_sig_eq(fs_sig(p), vd->meta_sig)) {
         store_clear_meta(st);
         load_meta(st, vd);
         changes++;

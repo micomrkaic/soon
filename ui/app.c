@@ -248,7 +248,7 @@ static void hist_push(char **stack, int *n, char *text)
 
 static bool sync_on(const app_t *a)
 {
-    return a->cfg.conf && a->cfg.conf->sync[0] && a->st->be;
+    return a->cfg.conf && a->cfg.conf->sync[0] && (a->st->be || (a->cs && a->cs->be));
 }
 
 /* plan a sync `secs` from now (a change, R); after the running one if there is one */
@@ -374,11 +374,19 @@ static void restore(app_t *a, const char *text)
 /* a calendar directory changes under us when sync or another soon writes it: reload */
 static void check_disk(app_t *a)
 {
-    if (!a->st->be || !a->st->be->refresh) return;
+    bool cal = a->st->be && a->st->be->refresh, con = a->cs && a->cs->be;
+    if (!cal && !con) return;
     time_t t = time(NULL);
     if (t == a->disk_checked) return;   /* at most once a second, however fast the keys come */
     a->disk_checked = t;
-    int n = a->st->be->refresh(a->st);
+    int n = cal ? a->st->be->refresh(a->st) : 0;
+    int nc = a->cs && a->cs->be ? a->cs->be->refresh(a->cs) : 0;
+    if (nc > 0) {
+        /* the contacts sheet keeps its place as best it can */
+        if (a->trow >= a->cs->n) a->trow = a->cs->n ? a->cs->n - 1 : 0;
+        if (a->cs->notice[0]) { set_msg(a, true, "%s", a->cs->notice); a->cs->notice[0] = 0; }
+        else if (n <= 0) set_msg(a, false, "%d contact change%s loaded from disk", nc, nc == 1 ? "" : "s");
+    }
     if (n <= 0) return;
     a->sel = -1;
     a->itemmode = false;
@@ -2795,19 +2803,22 @@ static bool contact_form(app_t *a, contact_t *c, bool is_new)
     snprintf(place->text, sizeof place->text, "%s", c->place ? c->place : "");
     snprintf(tags->text, sizeof tags->text, "%s", c->tags ? c->tags : "");
     snprintf(note->text, sizeof note->text, "%s", c->note ? c->note : "");
+    /* what the form showed, to write back only what was changed: a field holds 511 bytes and one
+     * line, so an untouched long or multi-line note from a phone must not come back shortened */
+    char was[6][sizeof name->text];
+    field_t *fs[6] = { name, phone, email, place, tags, note };
+    char **dst[6] = { &c->name, &c->phone, &c->email, &c->place, &c->tags, &c->note };
+    for (int i = 0; i < 6; i++) memcpy(was[i], fs[i]->text, sizeof was[i]);
     if (!run_form(a, &fm)) return false;
-    contact_set(&c->name, name->text);
-    contact_set(&c->phone, phone->text);
-    contact_set(&c->email, email->text);
-    contact_set(&c->place, place->text);
-    contact_set(&c->tags, tags->text);
-    contact_set(&c->note, note->text);
+    for (int i = 0; i < 6; i++) if (is_new || strcmp(was[i], fs[i]->text) != 0) contact_set(dst[i], fs[i]->text);
     return true;
 }
 
 static void save_contacts(app_t *a)
 {
     if (contacts_save(a->cs) != 0) set_msg(a, true, "contacts save failed: %s (%s)", strerror(errno), a->cs->path);
+    if (a->cs->notice[0]) { set_msg(a, true, "%s", a->cs->notice); a->cs->notice[0] = 0; }
+    sync_soon(a, 3);
 }
 
 /* ---------- table (spreadsheet) views ---------- */

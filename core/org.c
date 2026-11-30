@@ -369,9 +369,10 @@ int org_import(store_t *st, const char *text, import_report_t *rep)
     memset(rep, 0, sizeof *rep);
     org_state_t s;
     memset(&s, 0, sizeof s);
-    char line[4096];
+    size_t LN = longest_line(text) + 1;
+    char *line = malloc(LN);
     const char *p = text;
-    while (next_line(&p, line, sizeof line)) {
+    while (line && next_line(&p, line, LN)) {
         if (line[0] == '*') { flush_item(st, &s, rep); parse_headline(line, &s); continue; }
         if (!s.have) continue;
         const char *b = skipws(line);
@@ -407,6 +408,7 @@ int org_import(store_t *st, const char *text, import_report_t *rep)
         if (b[0] == '#' && b[1] == '+') continue;
         if (*b) str_append_line(&s.it.note, b);
     }
+    free(line);
     flush_item(st, &s, rep);
     return rep->added + rep->updated;
 }

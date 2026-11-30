@@ -41,5 +41,6 @@ bool  str_iprefix(const char *prefix, const char *s);
 
 /* iterate lines of a text: copies the next line (without newline) into line, advances *p; false at end */
 bool  next_line(const char **p, char *line, size_t n);
+size_t longest_line(const char *text);  /* bytes in the longest line, for sizing next_line's buffer */
 
 #endif

@@ -308,7 +308,15 @@ linked contact. The contacts sheet (`C`) shows and edits them: `a` adds a
 person through a form, Enter edits the cell under the cursor, `e` opens
 the row's form, `d` deletes; `soon import vcf`
 reads a vCard file from a phone or mail client and `soon export vcf`
-writes one.
+writes one. Nothing on a card is lost: soon uses the name, first phone and
+email, tags, place and note, and keeps every other line (further numbers,
+addresses, birthdays, photos, labels) to write back unchanged.
+
+After `soon migrate` the contacts are a directory too,
+`~/.local/share/soon/contacts/`, one `.vcf` per person, which vdirsyncer
+syncs with a CardDAV server and so with the iPhone's Contacts app (SYNC.md,
+section 5). As with the calendar, soon writes only the cards you change and
+never overwrites one that changed on disk since it read it.
 
 ### Import and export
 
@@ -377,6 +385,9 @@ home. On first run home is guessed from the machine's time zone.
       text.*      string utilities shared by the codecs
       config.*    the config file
       vdir.*      the store as a calendar directory (one .ics per item)
+      cdir.*      contacts as a directory of vCards (one .vcf per person)
+      fsutil.*    files for both: change signatures, atomic writes, listings
+      remind.*    which alarms go off when
       tz.h        time zone interface, implemented per platform
     ui/
       grid.*      cell grid with line-diffed VT rendering
@@ -416,5 +427,4 @@ Working: all five views, agenda panel, forms with calendar picker, navigation,
 add/edit/delete of events and todos, location timeline, sun panel, autosave,
 resize, Unicode names.
 
-Not yet: comment preservation in the store file, the wasm build, contacts
-over CardDAV.
+Not yet: comment preservation in the store file, the wasm build.

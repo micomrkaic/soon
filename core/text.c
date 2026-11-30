@@ -48,13 +48,19 @@ void sb_puts(sbuf_t *b, const char *s)
 void sb_printf(sbuf_t *b, const char *fmt, ...)
 {
     char tmp[4200];
-    va_list ap;
+    va_list ap, again;
     va_start(ap, fmt);
+    va_copy(again, ap);
     int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
     va_end(ap);
-    if (n < 0) return;
-    if ((size_t)n >= sizeof tmp) n = (int)sizeof tmp - 1;
-    sb_put(b, tmp, (size_t)n);
+    if (n < 0) { va_end(again); return; }
+    if ((size_t)n < sizeof tmp) sb_put(b, tmp, (size_t)n);
+    else {
+        /* longer than the stack buffer (a long note, a photo): format it whole, never cut */
+        char *big = malloc((size_t)n + 1);
+        if (big) { vsnprintf(big, (size_t)n + 1, fmt, again); sb_put(b, big, (size_t)n); free(big); }
+    }
+    va_end(again);
 }
 
 char *sb_take(sbuf_t *b)
@@ -124,6 +130,18 @@ bool str_iprefix(const char *prefix, const char *s)
     for (; *prefix; prefix++, s++)
         if (tolower((unsigned char)*prefix) != tolower((unsigned char)*s)) return false;
     return true;
+}
+
+size_t longest_line(const char *text)
+{
+    size_t best = 0;
+    for (const char *p = text; *p;) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > best) best = len;
+        p += nl ? len + 1 : len;
+    }
+    return best;
 }
 
 bool next_line(const char **p, char *line, size_t n)

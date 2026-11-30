@@ -145,6 +145,37 @@ completed occurrence, and the next one is generated from `repeat:`.
 Same rules as the agenda file. Items refer to a contact by name in `who:`;
 the name is matched case-insensitively, exact or unique prefix.
 
+A contact read from a vCard keeps what soon does not use, so it can be
+written back whole:
+
+- `vcf: LINE` a vCard line as it was (unfolded): further numbers and
+  addresses, birthdays, photos, organisations, iOS labels (`item1.X-ABLabel`)
+- `vcf-tel:`, `vcf-email:` the property name, group and parameters of the
+  line `phone:` and `email:` came from (`item1.EMAIL;type=INTERNET`)
+- `vcf-n:` the structured name line, written back while the name is the
+  one read (`vcf-fn:`); a renamed contact gets a new `N`
+- `vcf-adr-city:` the city of the first address, when `place:` came from
+  it; a different `place:` travels as `X-SOON-PLACE`, the address stays
+- `uid:` a UID that is not soon's own
+
+## Contacts directory
+
+`soon migrate` also turns `contacts.soon` into
+`~/.local/share/soon/contacts/`, which soon then uses instead:
+
+    contacts/
+      contacts/                  an address book (any subdirectory not starting with '.')
+        6f3a1e2c-....vcf         one vCard 3.0 per contact
+    contacts.conflicts/          local versions that lost a conflict
+
+It works like the calendar directory: every address book is read, new
+contacts go to the first one (or `contacts`), new contacts get a random
+UUID, a save writes only the cards whose export changed, a card changed on
+disk since it was read wins over a local change (which goes to
+`contacts.conflicts/`), and the app picks up changes once a second. A file
+holding several cards, or a UID already read from another file, is left
+alone.
+
 ## Calendar directory
 
 `soon migrate` turns the agenda file into a directory,
