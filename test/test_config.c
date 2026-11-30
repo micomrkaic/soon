@@ -44,5 +44,11 @@ int main(void)
     CHECK(strstr(err, "line 1") && strstr(err, "line 4"));
     CHECK_EQ(c.slot, 30);
     CHECK_EQ(c.work_end, 1020);
+    /* sync */
+    config_defaults(&c);
+    CHECK(c.sync[0] == 0 && c.sync_every == 5);
+    CHECK_EQ(config_parse(&c, "sync: vdirsyncer -c ~/.config/vdirsyncer/config sync soon\nsync_every: 0\n", err, sizeof err), 0);
+    CHECK(!strcmp(c.sync, "vdirsyncer -c ~/.config/vdirsyncer/config sync soon") && c.sync_every == 0);
+    CHECK_EQ(config_parse(&c, "sync_every: -3\nsync_every: often\n", err, sizeof err), 2);
     CHECK_DONE("config");
 }

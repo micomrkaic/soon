@@ -35,6 +35,9 @@
 #include "core/tz.h"
 #include "core/vdir.h"
 #include "ui/app.h"
+#include "ui/keys.h"
+#include <sys/stat.h>
+#include <sys/wait.h>
 
 #ifndef SOON_VERSION
 #define SOON_VERSION "dev"
@@ -67,6 +70,21 @@ static void default_path(char *out, size_t n)
     snprintf(out, n, "%s/calendars", dir);
     if (vdir_is_dir(out)) return;
     snprintf(out, n, "%s/agenda.soon", dir);
+}
+
+/* $XDG_STATE_HOME/soon/sync.log or ~/.local/state/soon/sync.log; its directory made if `make` */
+static void sync_log_path(char *out, size_t n, bool make)
+{
+    const char *xdg = getenv("XDG_STATE_HOME");
+    const char *home = getenv("HOME");
+    char dir[900];
+    if (xdg && *xdg) snprintf(dir, sizeof dir, "%s/soon", xdg);
+    else snprintf(dir, sizeof dir, "%s/.local/state/soon", home ? home : ".");
+    if (make) {
+        for (char *p = dir + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(dir, 0755); *p = '/'; }
+        mkdir(dir, 0755);
+    }
+    snprintf(out, n, "%s/sync.log", dir);
 }
 
 /* soon migrate [DIR]: the agenda file becomes a calendar directory */
@@ -233,6 +251,7 @@ static void usage(void)
         "  soon export org|ics|vcf [FILE]   write org-mode, iCalendar or vCard (default stdout)\n"
         "  soon export soon [FILE]          the whole agenda as one agenda.soon text file\n"
         "  soon migrate [DIR]               turn the agenda file into a calendar directory\n"
+        "  soon sync                        run the config's sync command now (see SYNC.md)\n"
         "                                   (default: calendars/ next to it), for CalDAV sync\n"
         "  soon import org|ics|vcf FILE     merge from a file (- for stdin); nothing is deleted\n"
         "  soon config                      print a commented default config file\n"
@@ -447,6 +466,16 @@ int main(int argc, char **argv)
     contacts_init(&cs, cpath);
     if (contacts_load(&cs) < 0) { perror(cpath); return 1; }
 
+    char synclog[1024];
+    sync_log_path(synclog, sizeof synclog, conf.sync[0] != 0);
+    if (optind < argc && !strcmp(argv[optind], "sync")) {
+        /* in the foreground, output to the terminal */
+        if (!conf.sync[0]) { fprintf(stderr, "soon sync: no sync command; add 'sync: vdirsyncer sync' to %s (see SYNC.md)\n", confpath); rc = 2; }
+        else { int s = system(conf.sync); rc = s == -1 ? 1 : WIFEXITED(s) ? WEXITSTATUS(s) : 1; }
+        contacts_free(&cs);
+        store_free(&st);
+        return rc;
+    }
     if (optind < argc && !strcmp(argv[optind], "migrate")) {
         rc = migrate(&st, argc - optind, argv + optind);
         contacts_free(&cs);
@@ -479,7 +508,10 @@ int main(int argc, char **argv)
         else today = (daynum_t)(now_utc() / 86400);
     }
     if (optind < argc && !strcmp(argv[optind], "quick")) {
+        int before = st.nitems;
         rc = quick_cli(&st, today, argc - optind - 1, argv + optind + 1);
+        /* captured from the shell: on its way to the other devices without waiting for it */
+        if (st.nitems > before && st.be && conf.sync[0]) proc_start(conf.sync, synclog);
         contacts_free(&cs);
         store_free(&st);
         return rc;
@@ -500,7 +532,7 @@ int main(int argc, char **argv)
         return 0;
     }
     bool uni = conf.unicode < 0 ? locale_is_utf8() : conf.unicode == 1;
-    app_config_t cfg = { &st, &cs, &conf, now_utc, slot, conf.work_start, !ascii && uni, !nomenu };
+    app_config_t cfg = { &st, &cs, &conf, now_utc, slot, conf.work_start, !ascii && uni, !nomenu, synclog };
     rc = app_run(&cfg, start);
     contacts_free(&cs);
     store_free(&st);

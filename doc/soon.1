@@ -29,6 +29,8 @@ soon \- keyboard-driven agenda and todo TUI
 .B soon migrate
 .RI [ DIR ]
 .br
+.B soon sync
+.br
 .B soon config
 .br
 .B soon manual
@@ -132,6 +134,11 @@ Turn the agenda file into a calendar directory, by default
 next to it, which
 .B soon
 then opens by default. The agenda file is left as it was.
+.TP
+.B sync
+Run the configuration's
+.B sync
+command in the foreground, with its output on the terminal.
 .TP
 .B config
 Print a commented default configuration file. Redirect it to
@@ -256,6 +263,11 @@ Save; save and quit; quit without saving.
 .TP
 .B M
 Show or hide the key menu.
+.TP
+.B R
+Sync the calendar directory now (the
+.B sync
+command).
 .TP
 .BR ? ", " Esc
 Help; close a panel or deselect.
@@ -412,6 +424,16 @@ Week numbers stay ISO.
 .B due_soon
 Days ahead within which a todo with a due date is shown as due soon.
 .TP
+.B sync
+With a calendar directory: the shell command that syncs it, usually
+.BR "vdirsyncer sync" .
+Empty: no syncing.
+.TP
+.B sync_every
+Minutes between syncs while the program runs (default 5; 0: only after
+changes and on
+.BR R ).
+.TP
 .B tags
 Predefined tags, space-separated, offered in the Tags pane and the
 .B #
@@ -444,8 +466,9 @@ can keep the agenda as a directory in the layout
 .BR vdirsyncer (1)
 syncs with a CalDAV server, so the same agenda is on every computer and
 on a phone:
-.I soon.meta
-holds places, home and the location timeline; every subdirectory is a
+places, home and the location timeline travel as a journal entry
+.RI ( soon-meta.ics ,
+which phones ignore); every subdirectory is a
 calendar with one iCalendar file per item (a repeating item and its
 changed occurrences share one file). New items go to the first calendar,
 or to
@@ -461,6 +484,27 @@ on disk wins, the local one is saved under
 and the status line says so. Properties
 .B soon
 does not use, such as alarms set on a phone, are kept.
+.PP
+With
+.B sync:
+set in the configuration (usually
+.BR "vdirsyncer sync" ),
+the command runs in the background, detached from the terminal: at start,
+a few seconds after each change,
+every
+.B sync_every
+minutes, on
+.BR R ,
+after
+.BR "soon quick" ,
+and once more on quit when changes are waiting. The title bar shows
+.B syncing
+and
+.BR "sync failed" ;
+its output is in
+.IR ~/.local/state/soon/sync.log .
+.I SYNC.md
+describes a complete setup with Radicale, Tailscale, vdirsyncer and an iPhone.
 .SH FILES
 .TP
 .I ~/.local/share/soon/agenda.soon

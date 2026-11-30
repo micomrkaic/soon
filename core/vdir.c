@@ -64,9 +64,15 @@ typedef struct {
 typedef struct {
     vfile_t *f;
     int nf, cap;
-    fsig_t meta_sig;
-    char *meta_known;
+    fsig_t meta_sig;     /* soon.meta (older layout, read until the journal exists) */
+    char *meta_known;    /* places, home, timeline as last read or written */
+    char *jcoll, *jname; /* where the journal carrying them lives; NULL: not written yet */
 } vdir_t;
+
+/* places, home and the location timeline travel as a VJOURNAL with this UID,
+ * which phones ignore and CalDAV servers keep */
+#define META_UID "soon-meta"
+#define META_NAME "soon-meta.ics"
 
 static vdir_t *VD(store_t *st) { return (vdir_t *)st->be_state; }
 
@@ -291,6 +297,20 @@ static void load_file(store_t *st, vdir_t *vd, const char *coll, const char *nam
 
     char u[512];
     first_uid(text, u, sizeof u);
+    if (!strcmp(u, META_UID)) {
+        char *m = ics_journal_text(text);
+        free(text);
+        if (!m) return;
+        store_clear_meta(st);
+        store_parse(st, m);
+        free(m);
+        free(vd->meta_known);
+        vd->meta_known = store_serialize_meta(st);
+        free(vd->jcoll); free(vd->jname);
+        vd->jcoll = xstrdup(coll);
+        vd->jname = xstrdup(name);
+        return;
+    }
     if (u[0]) {
         vfile_t *other = vf_by_uid(vd, u);
         if (other && other != f) {
@@ -389,11 +409,17 @@ static int be_load(store_t *st)
     load_meta(st, vd);
     char **colls;
     int nc = list_dir(st->path, true, &colls);
+    /* places and the timeline first: reading an event needs the zone of its day */
+    for (int c = 0; c < nc; c++) {
+        char p[2048];
+        path_in(st, colls[c], META_NAME, p, sizeof p);
+        if (sig_of(p).exists) load_file(st, vd, colls[c], META_NAME, NULL);
+    }
     for (int c = 0; c < nc; c++) {
         char dir[2048], **files;
         path_in(st, colls[c], NULL, dir, sizeof dir);
         int nfi = list_dir(dir, false, &files);
-        for (int i = 0; i < nfi; i++) load_file(st, vd, colls[c], files[i], NULL);
+        for (int i = 0; i < nfi; i++) if (!vf_by_name(vd, colls[c], files[i])) load_file(st, vd, colls[c], files[i], NULL);
         free_list(files, nfi);
     }
     free_list(colls, nc);
@@ -549,10 +575,33 @@ static int be_save(store_t *st)
 
     char *meta = store_serialize_meta(st);
     if (!vd->meta_known || strcmp(meta, vd->meta_known) != 0) {
-        char p[2048];
-        meta_path(st, p, sizeof p);
-        if (write_atomic(p, meta) != 0) { rc = -1; saved_errno = errno; free(meta); }
-        else { free(vd->meta_known); vd->meta_known = meta; vd->meta_sig = sig_of(p); }
+        char coll[256], name[256], path[2048];
+        if (vd->jcoll) { snprintf(coll, sizeof coll, "%s", vd->jcoll); snprintf(name, sizeof name, "%s", vd->jname); }
+        else {
+            snprintf(coll, sizeof coll, "%s", defcoll ? defcoll : vdir_default_collection(st));
+            name_for(st, vd, coll, META_UID, name, sizeof name);
+        }
+        char dir[2048];
+        path_in(st, coll, NULL, dir, sizeof dir);
+        mkdir_p(dir);
+        path_in(st, coll, name, path, sizeof path);
+        vfile_t *f = vf_by_name(vd, coll, name);
+        char *text = ics_journal(META_UID, "soon: places and location timeline", meta, (long long)time(NULL));
+        if (f && !sig_eq(sig_of(path), f->sig)) {
+            conflict(st, f, text);              /* another machine moved you meanwhile: theirs */
+            load_file(st, vd, coll, name, f);
+            free(meta);
+        } else if (write_atomic(path, text) != 0) { rc = -1; saved_errno = errno; free(meta); }
+        else {
+            if (!f) f = vf_add(vd, coll, name);
+            if (f) { f->sig = sig_of(path); f->seen = true; }
+            free(vd->meta_known); vd->meta_known = meta;
+            if (!vd->jcoll) { vd->jcoll = xstrdup(coll); vd->jname = xstrdup(name); }
+            char old[2048];
+            meta_path(st, old, sizeof old);
+            if (unlink(old) == 0) vd->meta_sig = sig_of(old);   /* soon.meta now lives in the calendar */
+        }
+        free(text);
     } else free(meta);
 
     if (rc == 0) st->dirty = false;
@@ -588,6 +637,9 @@ static int be_refresh(store_t *st)
     free_list(colls, nc);
     for (int i = vd->nf - 1; i >= 0; i--) {
         if (vd->f[i].seen) continue;
+        if (vd->jcoll && !strcmp(vd->f[i].coll, vd->jcoll) && !strcmp(vd->f[i].name, vd->jname)) {
+            free(vd->jcoll); free(vd->jname); vd->jcoll = vd->jname = NULL;
+        }
         if (vd->f[i].uid[0]) group_remove(st, vd->f[i].uid);
         vf_drop(vd, &vd->f[i]);
         changes++;
@@ -595,7 +647,7 @@ static int be_refresh(store_t *st)
 
     char p[2048];
     meta_path(st, p, sizeof p);
-    if (!sig_eq(sig_of(p), vd->meta_sig)) {
+    if (!vd->jcoll && !sig_eq(sig_of(p), vd->meta_sig)) {
         store_clear_meta(st);
         load_meta(st, vd);
         changes++;
@@ -611,6 +663,7 @@ static void be_release(store_t *st)
     for (int i = 0; i < vd->nf; i++) { free(vd->f[i].uid); free(vd->f[i].coll); free(vd->f[i].name); free(vd->f[i].known); }
     free(vd->f);
     free(vd->meta_known);
+    free(vd->jcoll); free(vd->jname);
     free(vd);
     st->be_state = NULL;
 }

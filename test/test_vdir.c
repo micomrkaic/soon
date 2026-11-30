@@ -124,11 +124,15 @@ int main(void)
         store_set_str(&st.path, root);
         vdir_attach(&st);
         CHECK_EQ(store_save(&st), 0);
-        CHECK_EQ(count_ics(coll), 4);
-        snprintf(p, sizeof p, "%s/soon.meta", root);
+        CHECK_EQ(count_ics(coll), 5);           /* four items and the journal with places and timeline */
+        snprintf(p, sizeof p, "%s/soon-meta.ics", coll);
         char *meta = slurp(p);
-        CHECK(meta && strstr(meta, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\n") && strstr(meta, "home Kranj\n") && !strstr(meta, "Weekly"));
-        free(meta);
+        CHECK(meta && strstr(meta, "BEGIN:VJOURNAL\r\nUID:soon-meta\r\n"));
+        char *mt = meta ? ics_journal_text(meta) : NULL;
+        CHECK(mt && strstr(mt, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n") && !strstr(mt, "Weekly"));
+        snprintf(q, sizeof q, "%s/soon.meta", root);
+        CHECK(access(q, F_OK) != 0);            /* nothing outside the calendar */
+        free(meta); free(mt);
         char u[512];
         CHECK(item_extra_get(&st.items[0], "uid", u, sizeof u) && strlen(u) == 36);
         CHECK_EQ(find_file("SUMMARY:Weekly sync\r\n", p, sizeof p), 1);
@@ -172,7 +176,7 @@ int main(void)
         /* a deleted item takes its file with it */
         for (int i = 0; i < st.nitems; i++) if (!strcmp(st.items[i].title, "Read Thain ch. 5")) { store_delete_item(&st, i); break; }
         CHECK_EQ(store_save(&st), 0);
-        CHECK_EQ(count_ics(coll), 3);
+        CHECK_EQ(count_ics(coll), 4);
         CHECK_EQ(st.notice[0], 0);
         store_free(&st);
     }
@@ -202,7 +206,7 @@ int main(void)
         CHECK(now && strstr(now, "SUMMARY:Weekly sync (moved again)\r\n") && strstr(now, "RECURRENCE-ID;TZID=Europe/Ljubljana:20261019T093000\r\n"));
         CHECK(now && strstr(now, "BEGIN:VALARM\r\n") && strstr(now, "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC\r\n"));
         CHECK(now && strstr(now, "UID:5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C\r\n"));
-        CHECK_EQ(count_ics(coll), 4);   /* the same file, not a new one */
+        CHECK_EQ(count_ics(coll), 5);   /* the same file, not a new one */
         free(now);
 
         /* edited on the phone: reloaded */
@@ -240,11 +244,11 @@ int main(void)
         store_add_item(&a, &it);
         free(it.title);
         CHECK_EQ(store_save(&a), 0);           /* soon quick, say */
-        CHECK_EQ(count_ics(coll), 4);
+        CHECK_EQ(count_ics(coll), 5);
         item_t *c = by_title(&b, "Conference");
         store_set_str(&c->title, "Conference in Bled");
         CHECK_EQ(store_save(&b), 0);           /* the open TUI saves without having seen it */
-        CHECK_EQ(count_ics(coll), 4);
+        CHECK_EQ(count_ics(coll), 5);
         CHECK_EQ(find_file("SUMMARY:Call the bank\r\n", p, sizeof p), 1);
         CHECK_EQ(store_refresh_count(&b), 1);
         CHECK(by_title(&b, "Call the bank") != NULL);
@@ -317,15 +321,27 @@ int main(void)
         store_parse(&st, snap);
         CHECK_EQ(store_save(&st), 0);
         CHECK(ino_of(p) == i1);
-        CHECK_EQ(count_ics(coll), 4);
+        CHECK_EQ(count_ics(coll), 5);
         free(snap);
 
-        /* soon.meta changed elsewhere (a place added on another machine) */
-        snprintf(q, sizeof q, "%s/soon.meta", root);
-        put(q, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nplace Bled | 46.3683 14.1146 | Europe/Ljubljana\nhome Kranj\nloc 2026-12-20 Bled\n");
+        /* the timeline changed on another machine and came through sync */
+        snprintf(q, sizeof q, "%s/soon-meta.ics", coll);
+        char *j = ics_journal("soon-meta", "x", "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nplace Bled | 46.3683 14.1146 | Europe/Ljubljana\nhome Kranj\nloc 2026-12-20 Bled\n", 0);
+        put(q, j);
+        free(j);
         CHECK_EQ(store_refresh_count(&st), 1);
         CHECK(store_find_place(&st, "Bled") != NULL && st.nlocs == 1);
         CHECK_EQ(st.nitems, 4);
+        /* and a change here goes back the same way, in the same file */
+        store_set_loc(&st, civil_to_days(2027, 1, 5), "Kranj");
+        ino_t ij = ino_of(q);
+        CHECK_EQ(store_save(&st), 0);
+        CHECK(ino_of(q) != ij);
+        char *jt = slurp(q);
+        char *mt = jt ? ics_journal_text(jt) : NULL;
+        CHECK(mt && strstr(mt, "loc 2026-12-20 Bled\nloc 2027-01-05 Kranj\n"));
+        free(jt); free(mt);
+        CHECK_EQ(store_refresh_count(&st), 0);   /* our own write is not news */
 
         /* a second file with a UID already read is ignored, not merged */
         find_file("SUMMARY:Conference in Bled\r\n", p, sizeof p);
@@ -339,6 +355,37 @@ int main(void)
         CHECK_EQ(store_save(&st), 0);
         CHECK(access(q, F_OK) == 0);           /* and never deleted */
         store_free(&st);
+    }
+
+    /* ---- a directory from before the journal: soon.meta is read, then moves into the calendar ---- */
+    {
+        char old[600], oc[700];
+        snprintf(old, sizeof old, "%s.old", root);
+        snprintf(oc, sizeof oc, "%s/agenda", old);
+        mkdir(old, 0755);
+        mkdir(oc, 0755);
+        snprintf(p, sizeof p, "%s/soon.meta", old);
+        put(p, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n");
+        snprintf(q, sizeof q, "%s/e.ics", oc);
+        put(q, "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e@x\r\nDTSTART;TZID=Europe/Ljubljana:20261201T090000\r\nDTEND;TZID=Europe/Ljubljana:20261201T100000\r\nSUMMARY:Old layout\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        store_t st;
+        store_init(&st, old);
+        vdir_attach(&st);
+        CHECK_EQ(store_load(&st), 0);
+        item_t *e = by_title(&st, "Old layout");
+        CHECK(st.home && e && e->start == 540);
+        store_set_loc(&st, civil_to_days(2026, 12, 24), "Kranj");
+        CHECK_EQ(store_save(&st), 0);
+        CHECK(access(p, F_OK) != 0);
+        snprintf(q, sizeof q, "%s/soon-meta.ics", oc);
+        CHECK(access(q, F_OK) == 0);
+        store_free(&st);
+        store_t st2;
+        store_init(&st2, old);
+        vdir_attach(&st2);
+        CHECK_EQ(store_load(&st2), 0);
+        CHECK(st2.home && !strcmp(st2.home, "Kranj") && st2.nlocs == 1);
+        store_free(&st2);
     }
 
     char cmd[1200];

@@ -143,11 +143,21 @@ of `agenda.soon`. It is the layout vdirsyncer's `filesystem` storage uses
 (`fileext = ".ics"`), so it can be synced with a CalDAV server:
 
     calendars/
-      soon.meta                  places, home, loc lines: the format above, no items
       agenda/                    a calendar (any subdirectory not starting with '.')
         2a003a28-d7e7-4f31-8835-0dbc7bfda192.ics
         5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C.ics
+        soon-meta.ics            places, home, loc lines (see below)
     calendars.conflicts/         local versions that lost a conflict (see below)
+
+- Places, home and the location timeline (the place, home and loc lines
+  above, nothing else) are the DESCRIPTION of a VJOURNAL with UID
+  `soon-meta`, in `soon-meta.ics` in the first calendar. Phones ignore
+  journals and CalDAV servers keep them, so the timeline syncs like
+  everything else; the server calendar must accept journals. It is read
+  before any item, since an event's time depends on its day's zone. A
+  directory made before this kept them in `calendars/soon.meta`; that file
+  is read when there is no journal yet and removed once the journal is
+  written. A journal changed on disk meanwhile wins like any other file.
 
 - Each `.ics` file is one calendar object: one event or todo, or a
   repeating one with the occurrences changed elsewhere (`RECURRENCE-ID`),

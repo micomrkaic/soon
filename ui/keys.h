@@ -52,5 +52,14 @@ void term_write(const char *s, unsigned long n);
  * redraws. Returns 0 on success, 1 when the editor exited with an error (buf
  * untouched), -1 when no editor can run on this platform. */
 int  term_edit_text(char *buf, unsigned long size);
+/* Run a shell command in the background, detached from the terminal (so a
+ * password prompt fails instead of grabbing it), stdin from /dev/null and
+ * stdout/stderr to the file `log` (truncated; NULL: discarded). Returns a
+ * handle >= 0, or -1 when it cannot be started or the platform cannot run
+ * commands. */
+int  proc_start(const char *cmd, const char *log);
+/* 0 while it runs; 1 when it has finished, with its exit status in *code
+ * (128 + signal when killed); -1 for an unknown handle. Never blocks. */
+int  proc_poll(int handle, int *code);
 
 #endif
