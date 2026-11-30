@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- soon remind every minute on macOS.
+     Install: replace YOU below, then
+       cp contrib/launchd/org.soon.remind.plist ~/Library/LaunchAgents/
+       launchctl load ~/Library/LaunchAgents/org.soon.remind.plist -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.soon.remind</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/YOU/.local/bin/soon</string>
+        <string>remind</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>

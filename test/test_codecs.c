@@ -349,7 +349,9 @@ int main(void)
             CHECK(o->extra && strstr(o->extra, "  series: 5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C"));
             CHECK(o->extra && strstr(o->extra, "  recurrence-id: 2026-10-19"));
             CHECK(m->extra && strstr(m->extra, "  ics: X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC"));
-            CHECK(m->extra && strstr(m->extra, "  ics: BEGIN:VALARM\n  ics: X-WR-ALARMUID:"));
+            /* the phone's alarm, 15 minutes before, is read as soon's alarm field */
+            CHECK(m->alarm_kind == ALARM_BEFORE && m->alarm_min == 15);
+            CHECK(m->extra && !strstr(m->extra, "VALARM"));
             CHECK(m->extra && !strstr(m->extra, "DTSTAMP") && !strstr(m->extra, "LAST-MODIFIED"));
         }
         /* the store file carries all of it */
@@ -362,8 +364,7 @@ int main(void)
         CHECK(count_of(ics, "UID:5E1B0C2A-7F3D-4C5B-9A61-2D8E4F7A1B3C\r\n") == 2);
         CHECK(strstr(ics, "RECURRENCE-ID;TZID=Europe/Ljubljana:20261019T093000\r\n") != NULL);
         CHECK(strstr(ics, "EXDATE") == NULL);                 /* replaced, not removed */
-        CHECK(strstr(ics, "BEGIN:VALARM\r\nX-WR-ALARMUID:0A1B2C3D-0000-4000-8000-000000000001\r\n") != NULL);
-        CHECK(strstr(ics, "TRIGGER:-PT15M\r\nATTACH;VALUE=URI:Chord\r\nACTION:AUDIO\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n") != NULL);
+        CHECK(strstr(ics, "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Weekly sync\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n") != NULL);
         CHECK(strstr(ics, "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC\r\n") != NULL);
         CHECK(strstr(ics, "SEQUENCE:1\r\n") != NULL && strstr(ics, "CREATED:20260901T080000Z\r\n") != NULL);
         /* soon's ids are not leaked as UIDs for foreign items */
@@ -421,6 +422,77 @@ int main(void)
         CHECK(!strcmp(ics, ics2));
         free(ics); free(ics2);
         store_free(&st); store_free(&st2);
+    }
+
+    /* ---- alarms: read into the field where soon can say them, kept verbatim where not ---- */
+    {
+        store_t st;
+        store_init(&st, "/nonexistent/al.soon");
+        store_parse(&st, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n");
+        const char *in =
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+            /* all-day, 08:00 on the day */
+            "BEGIN:VEVENT\r\nUID:a1@x\r\nDTSTART;VALUE=DATE:20261208\r\nDTEND;VALUE=DATE:20261209\r\nSUMMARY:Conference\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT8H\r\nDESCRIPTION:x\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+            /* all-day, the day before at 09:00: soon cannot say that, so it is kept */
+            "BEGIN:VEVENT\r\nUID:a2@x\r\nDTSTART;VALUE=DATE:20261211\r\nSUMMARY:Party\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15H\r\nDESCRIPTION:x\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+            /* a reminder the way iOS writes it: an instant on the due day */
+            "BEGIN:VTODO\r\nUID:a3@x\r\nSUMMARY:Renew passport\r\nDUE;VALUE=DATE:20261210\r\nSTATUS:NEEDS-ACTION\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261210T080000Z\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\nEND:VTODO\r\n"
+            /* two alarms: the first is read, the second kept; an email alarm is never read */
+            "BEGIN:VEVENT\r\nUID:a4@x\r\nDTSTART;TZID=Europe/Ljubljana:20261207T143000\r\nDTEND;TZID=Europe/Ljubljana:20261207T151500\r\nSUMMARY:Dentist\r\n"
+            "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n"
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nDESCRIPTION:x\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n";
+        import_report_t rep;
+        ics_import(&st, in, &rep);
+        CHECK_EQ(rep.added, 4);
+        item_t *c = NULL, *pa = NULL, *pp = NULL, *de = NULL;
+        for (int i = 0; i < st.nitems; i++) {
+            const char *t = st.items[i].title;
+            if (!strcmp(t, "Conference")) c = &st.items[i];
+            if (!strcmp(t, "Party")) pa = &st.items[i];
+            if (!strcmp(t, "Renew passport")) pp = &st.items[i];
+            if (!strcmp(t, "Dentist")) de = &st.items[i];
+        }
+        CHECK(c && c->alarm_kind == ALARM_AT && c->alarm_min == 8 * 60 && (!c->extra || !strstr(c->extra, "VALARM")));
+        CHECK(pa && pa->alarm_kind == ALARM_NONE && pa->extra && strstr(pa->extra, "  ics: BEGIN:VALARM\n  ics: ACTION:DISPLAY\n  ics: TRIGGER:-PT15H\n"));
+        CHECK(pp && pp->alarm_kind == ALARM_AT && pp->alarm_min == 9 * 60);   /* 08:00Z is 09:00 in Kranj */
+        CHECK(de && de->alarm_kind == ALARM_BEFORE && de->alarm_min == 30);
+        CHECK(de && de->extra && strstr(de->extra, "ACTION:EMAIL") && strstr(de->extra, "TRIGGER:-PT5M") && !strstr(de->extra, "-PT30M"));
+        /* out again */
+        long long now = (long long)civil_to_days(2026, 12, 1) * 86400;
+        char *ics = ics_export(&st, now);
+        CHECK(strstr(ics, "SUMMARY:Conference\r\n") && strstr(ics, "DESCRIPTION:Conference\r\nTRIGGER:PT8H0M\r\n"));
+        CHECK(strstr(ics, "DESCRIPTION:Renew passport\r\nTRIGGER;VALUE=DATE-TIME:20261210T080000Z\r\n"));
+        CHECK(strstr(ics, "DESCRIPTION:Dentist\r\nTRIGGER:-PT30M\r\n") && strstr(ics, "TRIGGER:-PT5M\r\n"));
+        CHECK(strstr(ics, "TRIGGER:-PT15H\r\n"));
+        /* and a fresh store reads back the same */
+        store_t st2;
+        store_init(&st2, "/nonexistent/al2.soon");
+        store_parse(&st2, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n");
+        ics_import(&st2, ics, &rep);
+        char *ics2 = ics_export(&st2, now);
+        CHECK(!strcmp(ics, ics2));
+        /* a repeating todo's alarm is relative to its start date; at start for a timed event */
+        store_t st3;
+        store_init(&st3, "/nonexistent/al3.soon");
+        store_parse(&st3, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n"
+                          "T 2026-12-07 Water plants\n  id: aaaa0001\n  repeat: daily\n  alarm: 07:30\n\n"
+                          "E 2026-12-07 10:00 1h Call\n  id: aaaa0002\n  alarm: 0m\n");
+        char *ics3 = ics_export(&st3, now);
+        CHECK(strstr(ics3, "DESCRIPTION:Water plants\r\nTRIGGER:PT7H30M\r\n") && strstr(ics3, "DESCRIPTION:Call\r\nTRIGGER:PT0S\r\n"));
+        store_t st4;
+        store_init(&st4, "/nonexistent/al4.soon");
+        store_parse(&st4, "place Kranj | 46.2389 14.3556 | Europe/Ljubljana\nhome Kranj\n");
+        ics_import(&st4, ics3, &rep);
+        item_t *w = by_id(&st4, "aaaa0001"), *ca = by_id(&st4, "aaaa0002");
+        CHECK(w && w->alarm_kind == ALARM_AT && w->alarm_min == 450);
+        CHECK(ca && ca->alarm_kind == ALARM_BEFORE && ca->alarm_min == 0);
+        free(ics); free(ics2); free(ics3);
+        store_free(&st); store_free(&st2); store_free(&st3); store_free(&st4);
     }
 
     /* ---- contacts and vCard ---- */

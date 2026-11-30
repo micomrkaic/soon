@@ -237,6 +237,30 @@ BYDAY, BYMONTHDAY, UNTIL and COUNT (anything fancier is kept as text with
 a warning); org uses `+1w`-style repeaters where they can express the rule
 and a `:REPEAT:` property always.
 
+### Alarms
+
+Every event and todo form has an Alarm field: `15m before`, `at start`,
+`1d before` for a timed event, `on the day 09:00` for an all-day event or
+a todo, or your own (`45m`, `07:15`). Quick add takes `alarm:15m` and
+`alarm:9:00`. The details panel shows it, and repeating items ring for
+every occurrence.
+
+Alarms reach you three ways:
+
+- **On the phone.** With sync (SYNC.md), an alarm is a normal calendar
+  alarm, so the iPhone notifies by itself. Alarms set on the phone come
+  back into the field.
+- **On the desktop.** `soon remind` shows the alarms that came due since
+  its last run as notifications and is meant to run every minute:
+  `contrib/systemd/` has a user timer for Linux (copy both files to
+  `~/.config/systemd/user/`, then
+  `systemctl --user enable --now soon-remind.timer`), and
+  `contrib/launchd/` a LaunchAgent for macOS. A run after the machine was
+  asleep catches up on the last six hours, marked "(late)". `notify:` in
+  the config changes the command.
+- **In the app.** While soon is open, a due alarm appears on the status
+  line with the terminal bell.
+
 ### Configuration
 
 `~/.config/soon/config` (or `-C FILE`, `$SOON_CONFIG`); `soon config`
@@ -251,6 +275,8 @@ prints a commented file with the defaults to start from:
     tags: medical car      predefined tags for the Tags pane and the # filter
     sync: vdirsyncer sync  calendar directory only: the command that syncs it
     sync_every: 5          minutes between syncs while open (0: changes and R only)
+    notify: CMD            how soon remind shows an alarm ($SOON_TITLE, $SOON_BODY;
+                           default notify-send, or a notification on macOS; off)
     menu: on
     unicode: auto          auto | on | off
     palette: default       default | mono (no colour: weight, underline,

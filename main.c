@@ -31,6 +31,7 @@
 #include "core/contacts.h"
 #include "core/datejump.h"
 #include "core/quick.h"
+#include "core/remind.h"
 #include "core/model.h"
 #include "core/tz.h"
 #include "core/vdir.h"
@@ -85,6 +86,47 @@ static void sync_log_path(char *out, size_t n, bool make)
         mkdir(dir, 0755);
     }
     snprintf(out, n, "%s/sync.log", dir);
+}
+
+#if defined(__APPLE__)
+#define DEFAULT_NOTIFY "osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' \"$SOON_TITLE\" \"$SOON_BODY\""
+#else
+#define DEFAULT_NOTIFY "notify-send -a soon -- \"$SOON_TITLE\" \"$SOON_BODY\""
+#endif
+
+/* soon remind: the alarms that came due since the last run, as notifications. Meant for a
+ * timer every minute; a run after a long gap (asleep, off) catches up to six hours back. */
+static int remind_cli(store_t *st, const config_t *conf, const char *statedir)
+{
+    char state[1100];
+    snprintf(state, sizeof state, "%s/remind.last", statedir);
+    long long now = (long long)time(NULL), from = now - 60, last = 0;
+    FILE *f = fopen(state, "r");
+    if (f) { if (fscanf(f, "%lld", &last) == 1 && last <= now) from = last; fclose(f); }
+    if (from < now - 6 * 3600) from = now - 6 * 3600;
+    alarm_hit_t h[64];
+    int n = remind_between(st, from, now, h, 64);
+    const char *cmd = conf->notify[0] ? conf->notify : DEFAULT_NOTIFY;
+    bool quiet = !strcmp(cmd, "off");
+    int failed = 0;
+    for (int i = 0; i < n; i++) {
+        char title[256], body[256];
+        remind_describe(st, &h[i], now, title, sizeof title, body, sizeof body);
+        if (now - h[i].at > 120) strncat(body, "  (late)", sizeof body - strlen(body) - 1);
+        printf("%s  \xC2\xB7  %s\n", title, body);
+        if (quiet) continue;
+        setenv("SOON_TITLE", title, 1);
+        setenv("SOON_BODY", body, 1);
+        int rc = system(cmd);
+        if (rc != 0) failed++;
+    }
+    if (failed) fprintf(stderr, "soon remind: the notify command failed (%s); set notify: in the config\n", cmd);
+    /* remember where this run stopped, so the next one starts there */
+    char tmp[1200];
+    snprintf(tmp, sizeof tmp, "%s.tmp", state);
+    f = fopen(tmp, "w");
+    if (f) { fprintf(f, "%lld\n", now); if (fclose(f) == 0) rename(tmp, state); }
+    return failed ? 1 : 0;
 }
 
 /* soon migrate [DIR]: the agenda file becomes a calendar directory */
@@ -252,6 +294,7 @@ static void usage(void)
         "  soon export soon [FILE]          the whole agenda as one agenda.soon text file\n"
         "  soon migrate [DIR]               turn the agenda file into a calendar directory\n"
         "  soon sync                        run the config's sync command now (see SYNC.md)\n"
+        "  soon remind                      notify the alarms due since the last run (for a timer)\n"
         "                                   (default: calendars/ next to it), for CalDAV sync\n"
         "  soon import org|ics|vcf FILE     merge from a file (- for stdin); nothing is deleted\n"
         "  soon config                      print a commented default config file\n"
@@ -467,7 +510,17 @@ int main(int argc, char **argv)
     if (contacts_load(&cs) < 0) { perror(cpath); return 1; }
 
     char synclog[1024];
-    sync_log_path(synclog, sizeof synclog, conf.sync[0] != 0);
+    bool remind = optind < argc && !strcmp(argv[optind], "remind");
+    sync_log_path(synclog, sizeof synclog, conf.sync[0] != 0 || remind);
+    if (remind) {
+        char statedir[1024];
+        snprintf(statedir, sizeof statedir, "%s", synclog);
+        *strrchr(statedir, '/') = 0;
+        rc = remind_cli(&st, &conf, statedir);
+        contacts_free(&cs);
+        store_free(&st);
+        return rc;
+    }
     if (optind < argc && !strcmp(argv[optind], "sync")) {
         /* in the foreground, output to the terminal */
         if (!conf.sync[0]) { fprintf(stderr, "soon sync: no sync command; add 'sync: vdirsyncer sync' to %s (see SYNC.md)\n", confpath); rc = 2; }

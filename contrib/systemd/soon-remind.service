@@ -1,0 +1,11 @@
+# soon remind: show the alarms that came due as desktop notifications.
+# Install:  cp contrib/systemd/soon-remind.* ~/.config/systemd/user/
+#           systemctl --user daemon-reload
+#           systemctl --user enable --now soon-remind.timer
+[Unit]
+Description=soon: notify the alarms that came due
+
+[Service]
+Type=oneshot
+# the path make install uses; change it if soon lives elsewhere
+ExecStart=%h/.local/bin/soon remind

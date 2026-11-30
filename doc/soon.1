@@ -31,6 +31,8 @@ soon \- keyboard-driven agenda and todo TUI
 .br
 .B soon sync
 .br
+.B soon remind
+.br
 .B soon config
 .br
 .B soon manual
@@ -134,6 +136,15 @@ Turn the agenda file into a calendar directory, by default
 next to it, which
 .B soon
 then opens by default. The agenda file is left as it was.
+.TP
+.B remind
+Show the alarms that came due since the last run as desktop notifications,
+through the
+.B notify
+command; meant to run every minute from a timer
+.RI ( contrib/systemd ", " contrib/launchd ).
+After a long gap it catches up on the last six hours. The state is in
+.IR ~/.local/state/soon/remind.last .
 .TP
 .B sync
 Run the configuration's
@@ -333,6 +344,10 @@ in October is next year's), while dates said in full or relative to today
 .RB ( 2026\-09\-14 ", " "last fri" ", " yesterday ", " \-3d )
 stay as written.
 .TP
+.BR alarm:15m ", " alarm:9:00
+An alarm: a duration before a timed event, a time on the day of an
+all-day event or a todo.
+.TP
 .BI due: DATE
 A todo deadline:
 .BR due:fri ", " "due:dec 10" ", " "due:10 dec 2027" ", " due:eom .
@@ -439,6 +454,19 @@ Days ahead within which a todo with a due date is shown as due soon.
 With a calendar directory: the shell command that syncs it, usually
 .BR "vdirsyncer sync" .
 Empty: no syncing.
+.TP
+.B notify
+The command
+.B soon remind
+runs for each alarm, with the text in
+.B $SOON_TITLE
+and
+.BR $SOON_BODY .
+Default:
+.B notify\-send
+on Linux, a notification on macOS;
+.B off
+prints only.
 .TP
 .B sync_every
 Minutes between syncs while the program runs (default 5; 0: only after

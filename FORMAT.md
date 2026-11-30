@@ -59,6 +59,16 @@ Fields (all optional):
 - `until:` end date for multi-day all-day events
 - `tags:` space-separated words
 - `pri:` 1 (highest) to 5
+- `alarm:` a reminder. A duration (`15m`, `1h30`, `1d`, `0m` at the start)
+  is that long before a timed event's start; a time (`09:00`) is that time
+  on the day of an all-day event or a todo (its due date if it has one and
+  does not repeat, else its scheduled day). It fires for every occurrence.
+  In iCalendar it is a VALARM: `TRIGGER:-PT15M`, `TRIGGER:PT9H` from an
+  all-day or repeating start date, and for a todo with a date a
+  `TRIGGER;VALUE=DATE-TIME` on its day, which is how iOS Reminders writes
+  one. On import the first display or sound alarm that fits is read into
+  `alarm:` (as a display alarm: a custom sound is not kept); any other is
+  kept verbatim as `ics:` lines
 - `repeat:` `daily`, `weekly [mon tue ...]`, `monthly [15 | 2nd wed | last fri]`,
   `yearly`, each with optional `every N`, and `until DATE` or `count N`
 - `skip:` dates removed from a repeat (a count is not extended by skips)
