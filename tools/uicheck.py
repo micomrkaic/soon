@@ -59,7 +59,17 @@ CASES = [
      ["?", "DUMP", "ESC", "+", "+", "+", "-", "-", "DUMP"], ["keys"], []),
 ]
 
-def run(case):
+# calendar directory only: {BIN} and {AGENDA} are filled in per run
+DIR_CASES = [
+    ("dir: an item written by another program shows up", None,
+     ["RUN:{BIN} -f {AGENDA} quick Synced from phone tomorrow", "SLEEP", "SLEEP", "SLEEP", "DUMP", "A", "DUMP"],
+     ["change loaded from disk", "Synced from phone"], []),
+    ("dir: a file deleted by sync disappears", None,
+     ["A", "DUMP", "RUN:grep -l 'SUMMARY:Book flights' {AGENDA}/*/*.ics | xargs rm -f", "SLEEP", "SLEEP", "SLEEP", "DUMP", "ESC", "A", "DUMP"],
+     ["Book flights", "change loaded from disk"], ["Book flights"]),
+]
+
+def run(case, mode):
     name, editor, keys, expect, forbid = case
     tmp = tempfile.mkdtemp(prefix="soon-ui-")
     agenda = os.path.join(tmp, "agenda.soon")
@@ -68,6 +78,11 @@ def run(case):
     assert EVENT_DATE in fixture, "the fixture no longer has an event on %s" % EVENT_DATE
     with open(agenda, "w") as f:
         f.write(fixture.replace(EVENT_DATE, (datetime.date.today() + datetime.timedelta(days=10)).isoformat()))
+    if mode == "dir":           # the same agenda as a calendar directory
+        cal = os.path.join(tmp, "calendars")
+        subprocess.run([BIN, "-f", agenda, "migrate", cal], check=True, capture_output=True)
+        agenda = cal
+    keys = [k.replace("{BIN}", BIN).replace("{AGENDA}", agenda) for k in keys]
     env = dict(os.environ)
     env["VISUAL"] = os.path.join(FIX, editor) if editor else "/bin/false"
     env["EDITOR"] = env["VISUAL"]
@@ -86,16 +101,17 @@ def main():
     if not os.access(BIN, os.X_OK):
         print("uicheck: no binary at %s (make build/soon-asan)" % BIN); return 2
     failed = 0
-    for case in CASES:
-        problems, missing, text = run(case)
+    runs = [(c, "file") for c in CASES] + [(c, "dir") for c in CASES] + [(c, "dir") for c in DIR_CASES]
+    for case, mode in runs:
+        problems, missing, text = run(case, mode)
         ok = not problems and not missing
-        print("%s  %s" % ("ok  " if ok else "FAIL", case[0]))
+        print("%s  %s%s" % ("ok  " if ok else "FAIL", case[0], "  [dir]" if mode == "dir" and case in CASES else ""))
         if not ok:
             failed += 1
             for m in missing: print("      missing: %r" % m)
             for p in problems: print("      found:   %r" % p)
             if os.environ.get("UICHECK_VERBOSE"): print(text)
-    print("uicheck      %3d passed, %d failed" % (len(CASES) - failed, failed))
+    print("uicheck      %3d passed, %d failed" % (len(runs) - failed, failed))
     return 1 if failed else 0
 
 if __name__ == "__main__":

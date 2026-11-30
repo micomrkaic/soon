@@ -22,7 +22,8 @@
  *   org    Emacs org-mode: TODO/DONE headlines with SCHEDULED/DEADLINE/CLOSED,
  *          events as active timestamps, :ID:/:LOCATION:/:WHO: properties,
  *          body lines as notes.
- *   ics    iCalendar (RFC 5545): VEVENT and VTODO, UTC times, UID round trip.
+ *   ics    iCalendar (RFC 5545): VEVENT and VTODO, local times with TZID and
+ *          VTIMEZONE, UID round trip, unknown properties kept.
  *
  * Import merges: an item whose id (org :ID:, ics UID) is already in the store
  * is updated in place; otherwise an item with the same kind, title and day is
@@ -44,5 +45,17 @@ int   org_import(store_t *st, const char *text, import_report_t *rep);
 
 char *ics_export(store_t *st, long long now_utc);   /* now_utc: for DTSTAMP */
 int   ics_import(store_t *st, const char *text, import_report_t *rep);
+
+/* One calendar object: the items travelling under `uid` (a series and its
+ * moved occurrences), as one VCALENDAR. Deterministic apart from DTSTAMP:
+ * the VTIMEZONE rules are those of the year the item starts in. */
+char *ics_export_group(store_t *st, const char *uid, long long now_utc);
+/* the same for items already known to be one group (no search of the store) */
+char *ics_export_items(store_t *st, const int *idx, int n, long long now_utc);
+
+/* ICS_EXACT: match only by UID, never by title and day (one file of a
+ * calendar directory is the truth about its UID, not a merge candidate). */
+enum { ICS_EXACT = 1 };
+int   ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags);
 
 #endif

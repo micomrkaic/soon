@@ -23,6 +23,12 @@ soon \- keyboard-driven agenda and todo TUI
 .BR org | ics | vcf
 .I FILE
 .br
+.B soon export soon
+.RI [ FILE ]
+.br
+.B soon migrate
+.RI [ DIR ]
+.br
 .B soon config
 .br
 .B soon manual
@@ -45,9 +51,13 @@ it prints what is coming up instead.
 .SH OPTIONS
 .TP
 .BI \-f " FILE"
-Agenda file. Default:
+Agenda file, or calendar directory (see
+.BR "CALENDAR DIRECTORY" ).
+Default:
 .BR $SOON_FILE ,
 else
+.I ~/.local/share/soon/calendars
+if it exists, else
 .IR ~/.local/share/soon/agenda.soon .
 .TP
 .BI \-c " FILE"
@@ -111,6 +121,17 @@ Merge items or contacts from a file
 .RB ( \-
 for standard input). Existing entries are updated by identity; nothing is
 deleted.
+.TP
+.BI "export soon " [ FILE ]
+Write the whole agenda as one agenda file in the native format, from a
+file or a calendar directory: for reading, grep and backups.
+.TP
+.BI "migrate " [ DIR ]
+Turn the agenda file into a calendar directory, by default
+.I calendars
+next to it, which
+.B soon
+then opens by default. The agenda file is left as it was.
 .TP
 .B config
 Print a commented default configuration file. Redirect it to
@@ -416,12 +437,43 @@ The defaults are deutan-safe (blue, yellow, magenta, cyan; never red
 against green). Terminals without italics can use
 .B "color duesoon: bright\-yellow underline"
 instead.
+.SH CALENDAR DIRECTORY
+Instead of one agenda file,
+.B soon
+can keep the agenda as a directory in the layout
+.BR vdirsyncer (1)
+syncs with a CalDAV server, so the same agenda is on every computer and
+on a phone:
+.I soon.meta
+holds places, home and the location timeline; every subdirectory is a
+calendar with one iCalendar file per item (a repeating item and its
+changed occurrences share one file). New items go to the first calendar,
+or to
+.I agenda
+when there is none.
+.PP
+A save writes only the files of items that changed and deletes the files
+of deleted items. While the program runs it looks for changes on disk
+once a second and loads them; the undo history then starts again. A file
+that changed on disk after it was read is never overwritten: the version
+on disk wins, the local one is saved under
+.IR DIR.conflicts/ ,
+and the status line says so. Properties
+.B soon
+does not use, such as alarms set on a phone, are kept.
 .SH FILES
 .TP
 .I ~/.local/share/soon/agenda.soon
 Events, todos, places and the location timeline. The format is
 documented in
 .IR FORMAT.md .
+.TP
+.I ~/.local/share/soon/calendars/
+The calendar directory, once
+.B soon migrate
+made it; used instead of
+.I agenda.soon
+when it exists.
 .TP
 .I ~/.local/share/soon/contacts.soon
 Contacts.

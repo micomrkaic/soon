@@ -40,6 +40,10 @@ for k in keys:
         dump("screen"); continue
     if k == "SLEEP":
         pump(0.6); continue
+    if k.startswith("RUN:"):            # another program acting meanwhile (sync, soon quick)
+        import subprocess
+        subprocess.run(k[4:], shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pump(0.2); continue
     seq = {"ENTER": b"\r", "ESC": b"\x1b", "TAB": b"\t", "BS": b"\x7f", "UP": b"\x1b[A", "DOWN": b"\x1b[B",
            "LEFT": b"\x1b[D", "RIGHT": b"\x1b[C", "SPACE": b" ", "CTRLU": b"\x15"}.get(k, None)
     if seq is None:

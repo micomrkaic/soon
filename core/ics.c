@@ -409,31 +409,84 @@ static void export_item(sbuf_t *b, store_t *st, const item_t *it, const char *st
     sb_printf(b, "END:%s\r\n", comp);
 }
 
-char *ics_export(store_t *st, long long now_utc)
+static bool in_group(const item_t *it, const char *uid)
+{
+    char g[512];
+    item_group_uid(it, g, sizeof g);
+    return !strcmp(g, uid);
+}
+
+/* the items idx[0..n) as one VCALENDAR; group: they are one object (a series first, then its
+ * moved occurrences by original day; VTIMEZONE rules of the year it starts in) */
+static char *export_list(store_t *st, long long now_utc, int *idx, int n, bool group)
 {
     sbuf_t b = { 0, 0, 0 };
     char stamp[32];
     utc_stamp(stamp, sizeof stamp, now_utc);
     sb_puts(&b, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//soon//agenda//EN\r\nCALSCALE:GREGORIAN\r\n");
-    /* one VTIMEZONE per zone a timed event uses, rules of the current year */
-    {
-        const char *zones[64];
-        int nz = 0;
-        int year = days_to_civil((daynum_t)(now_utc / 86400)).y;
-        for (int i = 0; i < st->nitems && nz < 64; i++) {
-            const item_t *it = &st->items[i];
-            if (it->kind != ITEM_EVENT || it->start < 0) continue;
-            const char *z = zone_for(st, it, it->day);
-            if (!zone_named(z)) continue;
-            bool seen = false;
-            for (int j = 0; j < nz; j++) if (!strcmp(zones[j], z)) seen = true;
-            if (!seen) zones[nz++] = z;
-        }
-        for (int j = 0; j < nz; j++) vtimezone(&b, zones[j], year);
+    bool uid = group;
+    if (uid) {
+        for (int i = 1; i < n; i++)
+            for (int j = i; j > 0; j--) {
+                const item_t *x = &st->items[idx[j - 1]], *y = &st->items[idx[j]];
+                char r1[16] = "", r2[16] = "";
+                bool ox = is_override(x), oy = is_override(y);
+                if (ox) item_extra_get(x, "recurrence-id", r1, sizeof r1);
+                if (oy) item_extra_get(y, "recurrence-id", r2, sizeof r2);
+                if ((ox && !oy) || (ox && oy && strcmp(r1, r2) > 0)) { int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
+                else break;
+            }
     }
-    for (int i = 0; i < st->nitems; i++) export_item(&b, st, &st->items[i], stamp);
+
+    /* one VTIMEZONE per zone a timed event uses; rules of the current year for a whole
+     * export, of the item's own year for a group (so its text does not change on 1 January) */
+    const char *zones[64];
+    int nz = 0;
+    int year = days_to_civil((daynum_t)(now_utc / 86400)).y;
+    if (uid && n) year = days_to_civil(st->items[idx[0]].day >= 0 ? st->items[idx[0]].day : 0).y;
+    for (int k = 0; k < n && nz < 64; k++) {
+        const item_t *it = &st->items[idx[k]];
+        if (it->kind != ITEM_EVENT || it->start < 0) continue;
+        const char *z = zone_for(st, it, it->day);
+        if (!zone_named(z)) continue;
+        bool seen = false;
+        for (int j = 0; j < nz; j++) if (!strcmp(zones[j], z)) seen = true;
+        if (!seen) zones[nz++] = z;
+    }
+    for (int j = 0; j < nz; j++) vtimezone(&b, zones[j], year);
+    for (int k = 0; k < n; k++) export_item(&b, st, &st->items[idx[k]], stamp);
     sb_puts(&b, "END:VCALENDAR\r\n");
     return sb_take(&b);
+}
+
+static char *export_where(store_t *st, long long now_utc, const char *uid)
+{
+    int *idx = malloc(((size_t)st->nitems + 1) * sizeof *idx), n = 0;
+    if (!idx) return xstrdup("");
+    for (int i = 0; i < st->nitems; i++) if (!uid || in_group(&st->items[i], uid)) idx[n++] = i;
+    char *r = export_list(st, now_utc, idx, n, uid != NULL);
+    free(idx);
+    return r;
+}
+
+char *ics_export(store_t *st, long long now_utc)
+{
+    return export_where(st, now_utc, NULL);
+}
+
+char *ics_export_group(store_t *st, const char *uid, long long now_utc)
+{
+    return export_where(st, now_utc, uid);
+}
+
+char *ics_export_items(store_t *st, const int *idx, int n, long long now_utc)
+{
+    int *copy = malloc(((size_t)n + 1) * sizeof *copy);
+    if (!copy) return xstrdup("");
+    memcpy(copy, idx, (size_t)n * sizeof *copy);
+    char *r = export_list(st, now_utc, copy, n, true);
+    free(copy);
+    return r;
 }
 
 /* ---------- import ---------- */
@@ -659,6 +712,11 @@ static void sync_override_skips(store_t *st)
 
 int ics_import(store_t *st, const char *text, import_report_t *rep)
 {
+    return ics_import_ex(st, text, rep, 0);
+}
+
+int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags)
+{
     import_report_t local;
     if (!rep) rep = &local;
     memset(rep, 0, sizeof *rep);
@@ -756,7 +814,7 @@ int ics_import(store_t *st, const char *text, import_report_t *rep)
                 continue;
             }
             int idx = uid[0] ? find_by_uid(st, uid) : -1;
-            if (idx < 0) {
+            if (idx < 0 && !(flags & ICS_EXACT)) {
                 for (int i = 0; i < st->nitems; i++) {
                     const item_t *x = &st->items[i];
                     if (is_override(x)) continue;
@@ -767,7 +825,16 @@ int ics_import(store_t *st, const char *text, import_report_t *rep)
                 char extra[600];
                 snprintf(extra, sizeof extra, "  uid: %s", uid);
                 str_append_line(&it.extra, extra);
-            } else if (uid[0]) snprintf(it.id, sizeof it.id, "%.8s", uid + 5);
+            } else if (uid[0] && idx < 0) {
+                /* soon-<id>: reuse the id, unless this store already gave it to another item;
+                 * then the UID is kept as a field so it still travels unchanged */
+                char id[9];
+                snprintf(id, sizeof id, "%.8s", uid + 5);
+                bool taken = false;
+                for (int i = 0; i < st->nitems; i++) if (!strcmp(st->items[i].id, id)) taken = true;
+                if (taken) { char extra[600]; snprintf(extra, sizeof extra, "  uid: %s", uid); str_append_line(&it.extra, extra); }
+                else memcpy(it.id, id, sizeof id);
+            }
             put_item(st, idx, &it, rep);
             continue;
         }
