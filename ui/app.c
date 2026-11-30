@@ -25,6 +25,7 @@
  *   H-1          status line / prompts
  * layout() decides cal_h and ag_h from the terminal size on every redraw.
  */
+#define _POSIX_C_SOURCE 200809L
 #include "app.h"
 
 #include <ctype.h>
@@ -79,6 +80,11 @@ typedef struct {
     int sel;
     bool itemmode;       /* Tab: hjkl/arrows move through the day's items */
     time_t disk_checked; /* last look for changes in a calendar directory */
+    int sync_pid;        /* the running sync command, -1 none */
+    time_t sync_due;     /* when to start the next one, 0 none planned */
+    bool sync_again;     /* changed while it ran: once more after it */
+    bool sync_report;    /* R: say how it went */
+    bool sync_failed;    /* the last one failed */
     int mscroll;
     int tscroll;
     bool show_sun, show_help, quit;
@@ -235,10 +241,83 @@ static void hist_push(char **stack, int *n, char *text)
     stack[(*n)++] = text;
 }
 
+/* ---------- sync: the configured command, run in the background ---------- */
+
+static bool sync_on(const app_t *a)
+{
+    return a->cfg.conf && a->cfg.conf->sync[0] && a->st->be;
+}
+
+/* plan a sync `secs` from now (a change, R); after the running one if there is one */
+static void sync_soon(app_t *a, int secs)
+{
+    if (!sync_on(a)) return;
+    if (a->sync_pid >= 0) { a->sync_again = true; return; }
+    time_t t = time(NULL) + secs;
+    if (!a->sync_due || t < a->sync_due) a->sync_due = t;
+}
+
+/* the last non-empty line of the sync log, for the status line */
+static void sync_log_tail(const app_t *a, char *out, size_t n)
+{
+    out[0] = 0;
+    FILE *f = a->cfg.sync_log ? fopen(a->cfg.sync_log, "r") : NULL;
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        size_t L = strlen(line);
+        while (L && (line[L - 1] == '\n' || line[L - 1] == '\r' || line[L - 1] == ' ')) line[--L] = 0;
+        if (L) snprintf(out, n, "%s", line);
+    }
+    fclose(f);
+}
+
+static void check_disk(app_t *a);
+
+static void sync_tick(app_t *a)
+{
+    if (!sync_on(a)) return;
+    time_t now = time(NULL);
+    if (a->sync_pid >= 0) {
+        int code = 0;
+        int r = proc_poll(a->sync_pid, &code);
+        if (r == 0) return;
+        a->sync_pid = -1;
+        a->sync_failed = r < 0 || code != 0;
+        a->disk_checked = 0;
+        check_disk(a);                                  /* what it brought in, at once */
+        if (a->sync_failed) {
+            char tail[200];
+            sync_log_tail(a, tail, sizeof tail);
+            set_msg(a, true, "sync failed (exit %d)%s%s  · log: %s", code, tail[0] ? ": " : "", tail, a->cfg.sync_log ? a->cfg.sync_log : "-");
+        } else if (a->sync_report && !a->msg[0]) set_msg(a, false, "synced");
+        a->sync_report = false;
+        if (a->sync_again) { a->sync_again = false; a->sync_due = now; }
+        else a->sync_due = a->cfg.conf->sync_every > 0 ? now + a->cfg.conf->sync_every * 60 : 0;
+        return;
+    }
+    if (a->sync_due && now >= a->sync_due) {
+        a->sync_due = 0;
+        a->sync_pid = proc_start(a->cfg.conf->sync, a->cfg.sync_log);
+        if (a->sync_pid < 0) { a->sync_failed = true; set_msg(a, true, "sync: cannot start '%s'", a->cfg.conf->sync); }
+    }
+}
+
+static void sync_now(app_t *a)
+{
+    if (!a->st->be) { set_msg(a, true, "sync works on a calendar directory: run soon migrate first"); return; }
+    if (!sync_on(a)) { set_msg(a, true, "no sync command: add 'sync: vdirsyncer sync' to the config (see SYNC.md)"); return; }
+    a->sync_report = true;
+    if (a->sync_pid >= 0) { a->sync_again = true; set_msg(a, false, "syncing… (once more after this run)"); return; }
+    a->sync_due = time(NULL);
+    set_msg(a, false, "syncing…");
+}
+
 /* every change comes through here: the previous state goes on the undo ring */
 static void save(app_t *a)
 {
     if (store_save(a->st) != 0) set_msg(a, true, "save failed: %s (%s)", strerror(errno), a->st->path);
+    sync_soon(a, 3);
     if (a->st->notice[0]) {   /* the backend reloaded something under us */
         set_msg(a, true, "%s", a->st->notice);
         a->st->notice[0] = 0;
@@ -268,6 +347,7 @@ static void restore(app_t *a, const char *text)
     store_parse(a->st, text);
     a->st->dirty = true;
     if (store_save(a->st) != 0) set_msg(a, true, "save failed: %s (%s)", strerror(errno), a->st->path);
+    sync_soon(a, 3);
     a->sel = -1;
     a->itemmode = false;
 }
@@ -535,8 +615,10 @@ static void draw_title(app_t *a)
         }
     }
     snprintf(left, sizeof left, " soon  %s%s", clock, there);
-    char fil[72] = "";
-    if (a->tagfil[0]) snprintf(fil, sizeof fil, "#%s  ", a->tagfil);
+    char fil[96] = "";
+    const char *sy = a->sync_pid >= 0 ? "syncing  " : a->sync_failed && sync_on(a) ? "sync failed  " : "";
+    if (a->tagfil[0]) snprintf(fil, sizeof fil, "%s#%s  ", sy, a->tagfil);
+    else snprintf(fil, sizeof fil, "%s", sy);
     if (a->table == TBL_SLOTS || a->table == TBL_DAYLOC || a->table == TBL_SEARCH || a->table == TBL_UPCOMING) snprintf(right, sizeof right, "%s[%s] ", fil, table_names[a->table]);
     else if (a->table != TBL_NONE) { int nrow; int *rows = table_rows(a, &nrow); free(rows); snprintf(right, sizeof right, "%s[sheet: %s  %d/%d] ", fil, table_names[a->table], nrow ? a->trow + 1 : 0, nrow); }
     else snprintf(right, sizeof right, "%s[%s]  %d items ", fil, view_names[a->view], a->st->nitems);
@@ -1303,6 +1385,7 @@ static void draw_help(app_t *a)
         "#                  show one tag only (medical, financial, ...) in every view",
         "A                  upcoming: open todos, then the year ahead, one long list",
         "M                  show / hide the key menu at the bottom",
+        "R                  sync the calendar directory now (the sync: command)",
         "?  Esc             this help / close panel or deselect",
     };
     int n = (int)(sizeof lines / sizeof lines[0]);
@@ -3241,7 +3324,7 @@ static bool slots_sheet_key(app_t *a, int k)
     case 'U': redo(a); return true;
     case 'A': open_upcoming(a); return true;
     case KEY_ESC: case '-': case KEY_BACKSPACE: a->table = TBL_NONE; return true;
-    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': return false;
+    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': case 'R': return false;
     default: return true;
     }
 }
@@ -3372,7 +3455,7 @@ static bool dayloc_key(app_t *a, int k)
     case 'U': redo(a); return true;
     case 'A': open_upcoming(a); return true;
     case KEY_ESC: case '-': case KEY_BACKSPACE: a->table = TBL_NONE; return true;
-    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': return false;
+    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': case 'R': return false;
     default: return true;
     }
 }
@@ -3588,7 +3671,7 @@ static bool search_key(app_t *a, int k)
     case 'u': undo(a); return true;
     case 'U': redo(a); return true;
     case 'A': open_upcoming(a); return true;
-    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': return false;
+    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': case 'R': return false;
     default: return true;
     }
 }
@@ -3632,7 +3715,7 @@ static bool table_key(app_t *a, int k)
     case 'A': open_upcoming(a); return true;
     case '/': start_search(a); return true;
     case KEY_ESC: case '-': case KEY_BACKSPACE: a->table = TBL_NONE; return true;
-    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': return false;   /* global keys */
+    case 'q': case 'Q': case '?': case 'M': case 's': case 'w': case 'R': return false;   /* global keys */
     default: return true;
     }
 }
@@ -3719,6 +3802,7 @@ static void handle_key(app_t *a, int k)
     case ')': a->cur = civil_add_years(a->cur, 1); a->sel = -1; itemmode_resync(a); return;
     case '(': a->cur = civil_add_years(a->cur, -1); a->sel = -1; itemmode_resync(a); return;
     case 'M': a->menu_rows = a->menu_rows ? 0 : 2; return;
+    case 'R': sync_now(a); return;
     case 'v': set_table(a, TBL_SLOTS); return;
     case 'C': set_table(a, TBL_CONTACTS); return;
     case '#': tag_filter_form(a); return;
@@ -3813,6 +3897,8 @@ int app_run(const app_config_t *cfg, daynum_t start_day)
     a.work_end = cfg->conf ? cfg->conf->work_end : 18 * 60;
     palette_init(cfg->conf);
     a.sel = -1;
+    a.sync_pid = -1;
+    if (sync_on(&a)) a.sync_due = time(NULL);        /* catch up with the other devices first */
     a.view = V_QUARTER;
     a.menu_rows = cfg->menu ? 2 : 0;
     grid_init(&a.g);
@@ -3834,14 +3920,24 @@ int app_run(const app_config_t *cfg, daynum_t start_day)
         draw_all(&a);
         flush(&a);
         int k = term_read_key(1000);
-        if (k == KEY_NONE) { refresh_clock(&a); check_disk(&a); continue; }
+        if (k == KEY_NONE) { refresh_clock(&a); check_disk(&a); sync_tick(&a); continue; }
         if (k == KEY_RESIZE) { resize(&a); continue; }
         if (k == KEY_EOF) break;
         refresh_clock(&a);
         check_disk(&a);
+        sync_tick(&a);
         handle_key(&a, k);
     }
     term_close();
+    /* changes not synced yet: let the running sync finish (a few seconds at most), then one
+     * more in the background, which carries on after we exit */
+    if (sync_on(&a) && (a.sync_due || a.sync_again)) {
+        for (int i = 0; i < 100 && a.sync_pid >= 0; i++) {
+            if (proc_poll(a.sync_pid, NULL) != 0) a.sync_pid = -1;
+            else { struct timespec ts = { 0, 100000000L }; nanosleep(&ts, NULL); }
+        }
+        if (a.sync_pid < 0) proc_start(a.cfg.conf->sync, a.cfg.sync_log);
+    }
     grid_free(&a.g);
     free(a.out.s);
     while (a.nhist) free(a.hist[--a.nhist]);

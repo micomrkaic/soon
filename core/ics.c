@@ -904,3 +904,40 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
     free(flat);
     return rep->added + rep->updated;
 }
+
+/* ---------- a text in a VJOURNAL (soon's places and timeline travel this way) ---------- */
+
+char *ics_journal(const char *uid, const char *summary, const char *text, long long now_utc)
+{
+    sbuf_t b = { 0, 0, 0 };
+    char stamp[32], line[64];
+    utc_stamp(stamp, sizeof stamp, now_utc);
+    sb_puts(&b, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//soon//agenda//EN\r\nBEGIN:VJOURNAL\r\n");
+    ics_prop(&b, "UID", uid);
+    snprintf(line, sizeof line, "DTSTAMP:%s", stamp); ics_raw(&b, line);
+    ics_prop(&b, "SUMMARY", summary);
+    ics_prop(&b, "DESCRIPTION", text);
+    sb_puts(&b, "END:VJOURNAL\r\nEND:VCALENDAR\r\n");
+    return sb_take(&b);
+}
+
+char *ics_journal_text(const char *ics)
+{
+    char *flat = unfold(ics);
+    const char *p = flat;
+    char line[65536];
+    bool in = false;
+    char *out = NULL;
+    while (!out && next_line(&p, line, sizeof line)) {
+        if (str_ieq(line, "BEGIN:VJOURNAL")) { in = true; continue; }
+        if (str_ieq(line, "END:VJOURNAL")) in = false;
+        if (in && str_iprefix("DESCRIPTION", line)) {
+            char *colon = strchr(line, ':');
+            if (!colon) continue;
+            unescape(colon + 1);
+            out = xstrdup(colon + 1);
+        }
+    }
+    free(flat);
+    return out;
+}

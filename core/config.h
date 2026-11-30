@@ -28,6 +28,8 @@
  *   menu: on                 key menu at the bottom
  *   unicode: auto            auto | on | off
  *   palette: default         default | mono (mono uses no colour: weight, underline, italic, inverse)
+ *   sync: vdirsyncer sync    shell command that syncs the calendar directory (empty: no sync)
+ *   sync_every: 5            minutes between syncs while the app is open (0: only on changes and R)
  *   color <role>: <fg> [on <bg>] [bold] [dim] [underline] [inverse] [italic]
  *       roles: cursor today busy busier event eventsel allday todo overdue duesoon
  *              tododone sel box panel err now field focus rule titlebar
@@ -57,6 +59,8 @@ typedef struct {
     int menu;                     /* 1 / 0 */
     int unicode;                  /* -1 auto, 1, 0 */
     char palette[16];
+    char sync[512];               /* sync command; "" = none */
+    int sync_every;               /* minutes */
     cfg_style_t colors[N_ROLES];
     bool color_set[N_ROLES];
 } config_t;

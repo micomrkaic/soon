@@ -35,6 +35,7 @@ typedef struct {
     int work_start;               /* first minute shown by default in week/day views */
     bool unicode;                 /* draw box/marker glyphs in Unicode */
     bool menu;                    /* show the key menu at the bottom */
+    const char *sync_log;         /* where the sync command's output goes (conf->sync) */
 } app_config_t;
 
 /* Runs until the user quits. Returns 0 normally. */

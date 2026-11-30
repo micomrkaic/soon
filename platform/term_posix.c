@@ -22,12 +22,14 @@
 #include "../ui/keys.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 #include "../core/utf8.h"
@@ -234,4 +236,33 @@ int term_edit_text(char *buf, unsigned long size)
     fclose(f);
     unlink(path);
     return 0;
+}
+
+/* ---------- background commands ---------- */
+
+int proc_start(const char *cmd, const char *log)
+{
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        setsid();                                   /* no controlling terminal: nothing can prompt on ours */
+        int in = open("/dev/null", O_RDONLY);
+        int out = log ? open(log, O_WRONLY | O_CREAT | O_TRUNC, 0600) : open("/dev/null", O_WRONLY);
+        if (out < 0) out = open("/dev/null", O_WRONLY);
+        if (in >= 0) dup2(in, 0);
+        if (out >= 0) { dup2(out, 1); dup2(out, 2); }
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    return (int)pid;
+}
+
+int proc_poll(int handle, int *code)
+{
+    int status;
+    pid_t r = waitpid((pid_t)handle, &status, WNOHANG);
+    if (r == 0) return 0;
+    if (r < 0) return -1;
+    if (code) *code = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
+    return 1;
 }

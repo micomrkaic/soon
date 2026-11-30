@@ -64,13 +64,22 @@ DIR_CASES = [
     ("dir: an item written by another program shows up", None,
      ["RUN:{BIN} -f {AGENDA} quick Synced from phone tomorrow", "SLEEP", "SLEEP", "SLEEP", "DUMP", "A", "DUMP"],
      ["change loaded from disk", "Synced from phone"], []),
+    ("dir: R runs the sync command and loads what it brought", None,
+     ["R", "SLEEP", "SLEEP", "SLEEP", "SLEEP", "DUMP", "A", "DUMP"],
+     ["Pulled by sync"], ["sync failed"],
+     "sync: {BIN} -f {AGENDA} quick Pulled by sync tomorrow\nsync_every: 0\n"),
+    ("dir: a failing sync says so, with the log's last line", None,
+     ["R", "SLEEP", "SLEEP", "SLEEP", "DUMP"],
+     ["sync failed (exit 3): server unreachable", "sync failed"], [],
+     "sync: echo server unreachable; exit 3\nsync_every: 0\n"),
     ("dir: a file deleted by sync disappears", None,
      ["A", "DUMP", "RUN:grep -l 'SUMMARY:Book flights' {AGENDA}/*/*.ics | xargs rm -f", "SLEEP", "SLEEP", "SLEEP", "DUMP", "ESC", "A", "DUMP"],
      ["Book flights", "change loaded from disk"], ["Book flights"]),
 ]
 
 def run(case, mode):
-    name, editor, keys, expect, forbid = case
+    name, editor, keys, expect, forbid = case[:5]
+    extra = case[5] if len(case) > 5 else ""
     tmp = tempfile.mkdtemp(prefix="soon-ui-")
     agenda = os.path.join(tmp, "agenda.soon")
     with open(os.path.join(FIX, "agenda.soon")) as f:
@@ -82,13 +91,20 @@ def run(case, mode):
         cal = os.path.join(tmp, "calendars")
         subprocess.run([BIN, "-f", agenda, "migrate", cal], check=True, capture_output=True)
         agenda = cal
-    keys = [k.replace("{BIN}", BIN).replace("{AGENDA}", agenda) for k in keys]
+    fill = lambda t: t.replace("{BIN}", BIN).replace("{AGENDA}", agenda)
+    keys = [fill(k) for k in keys]
+    config = os.path.join(FIX, "config")
+    if extra:                   # this case's own config lines on top of the fixture's
+        with open(config) as f: base = f.read()
+        config = os.path.join(tmp, "config")
+        with open(config, "w") as f: f.write(base + fill(extra))
     env = dict(os.environ)
+    env["XDG_STATE_HOME"] = os.path.join(tmp, "state")
     env["VISUAL"] = os.path.join(FIX, editor) if editor else "/bin/false"
     env["EDITOR"] = env["VISUAL"]
     env["TMPDIR"] = tmp
     cmd = [sys.executable, os.path.join(ROOT, "tools", "drive.py"), "110", "34",
-           "%s -f %s -C %s" % (BIN, agenda, os.path.join(FIX, "config"))] + keys
+           "%s -f %s -C %s" % (BIN, agenda, config)] + keys
     out = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
     text = out.stdout + out.stderr
     shutil.rmtree(tmp, ignore_errors=True)

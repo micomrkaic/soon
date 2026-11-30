@@ -153,6 +153,7 @@ on the date calendar.
     #                  filter every view down to one tag (press again + Ctrl-U to clear)
     /                  search items and contacts; Enter jumps to the hit
     w  q  Q            save / save and quit / quit without saving
+    R                  sync now (the config's sync: command, see SYNC.md)
     M                  show / hide the key menu
     ?                  help
 
@@ -237,6 +238,8 @@ prints a commented file with the defaults to start from:
     first_weekday: monday  monday | sunday | saturday (week numbers stay ISO)
     due_soon: 3            days ahead within which a due date is "due soon"
     tags: medical car      predefined tags for the Tags pane and the # filter
+    sync: vdirsyncer sync  calendar directory only: the command that syncs it
+    sync_every: 5          minutes between syncs while open (0: changes and R only)
     menu: on
     unicode: auto          auto | on | off
     palette: default       default | mono (no colour: weight, underline,
@@ -295,16 +298,24 @@ but not expanded yet, with a warning.
 ### One agenda on every machine and the phone
 
 `soon migrate` turns `agenda.soon` into a calendar directory,
-`~/.local/share/soon/calendars/`, with one iCalendar file per item. soon
-opens it from then on, and everything in the app works the same. The
-layout is the one vdirsyncer syncs with a CalDAV server (Radicale,
-Nextcloud, Fastmail...), which the phone's own calendar and reminders
-apps use, so every machine keeps a full copy and works offline. soon
-writes only the files of items that changed, picks up changes on disk
-within a second, and never overwrites a file that changed since it read
-it: the other version wins and yours is kept in
-`calendars.conflicts/`. `soon export soon` gives the whole agenda back
-as one readable file. Details in FORMAT.md.
+`~/.local/share/soon/calendars/`, with one iCalendar file per item and
+places and the location timeline in a journal entry. soon opens it from
+then on, and everything in the app works the same. The layout is the one
+vdirsyncer syncs with a CalDAV server (Radicale, Nextcloud, Fastmail...),
+which the phone's own calendar and reminders apps use, so every machine
+keeps a full copy and works offline. soon writes only the files of items
+that changed, picks up changes on disk within a second, and never
+overwrites a file that changed since it read it: the other version wins
+and yours is kept in `calendars.conflicts/`.
+
+With `sync: vdirsyncer sync` in the config, soon syncs by itself: at
+start, a few seconds after each change, every `sync_every` minutes, on
+`R`, after `soon quick`, and once more on quit. The title bar shows
+`syncing` and `sync failed`. `soon sync` runs it in the foreground, and
+`soon export soon` gives the whole agenda back as one readable file.
+
+**SYNC.md** walks through the whole setup: Radicale on an always-on Linux
+machine, Tailscale, vdirsyncer on each computer, and the iPhone.
 
 ### Locations
 
@@ -370,4 +381,4 @@ resize, Unicode names.
 
 Not yet: comment preservation in the store file, the wasm build, editing a
 single occurrence of a series differently from the rest from inside soon
-(occurrences changed elsewhere are read and kept), syncing soon.meta.
+(occurrences changed elsewhere are read and kept), contacts over CardDAV.

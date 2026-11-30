@@ -58,4 +58,8 @@ char *ics_export_items(store_t *st, const int *idx, int n, long long now_utc);
 enum { ICS_EXACT = 1 };
 int   ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags);
 
+/* free text as the DESCRIPTION of one VJOURNAL, and back (NULL when there is none) */
+char *ics_journal(const char *uid, const char *summary, const char *text, long long now_utc);
+char *ics_journal_text(const char *ics);
+
 #endif

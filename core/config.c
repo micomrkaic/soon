@@ -40,6 +40,8 @@ void config_defaults(config_t *c)
     c->work_end = 18 * 60;
     c->first_weekday = 0;
     c->due_soon = 3;
+    c->sync[0] = 0;
+    c->sync_every = 5;
     c->menu = 1;
     c->unicode = -1;
     snprintf(c->palette, sizeof c->palette, "default");
@@ -121,6 +123,12 @@ int config_parse(config_t *c, const char *text, char *err, int errlen)
             if (ok) { if (key[1] == 'l') c->slot = n; else c->sheet_slot = n; }
         } else if (!strcmp(key, "tags")) {
             snprintf(c->tags, sizeof c->tags, "%s", v);
+        } else if (!strcmp(key, "sync")) {
+            snprintf(c->sync, sizeof c->sync, "%s", v);
+        } else if (!strcmp(key, "sync_every")) {
+            n = atoi(v);
+            ok = n >= 0 && n <= 1440 && (*v == '0' || n > 0);
+            if (ok) c->sync_every = n;
         } else if (!strcmp(key, "due_soon")) {
             n = atoi(v);
             ok = n >= 0 && n <= 365 && (*v == '0' || n > 0);
@@ -173,6 +181,11 @@ const char *config_template(void)
         "unicode: auto\n"
         "# default | mono   (mono: no colours, only bold / dim / underline / italic / inverse)\n"
         "palette: default\n"
+        "# with a calendar directory (soon migrate): the command that syncs it, run in the\n"
+        "# background at start, a few seconds after each change, every sync_every minutes\n"
+        "# and on R; its output goes to ~/.local/state/soon/sync.log. See SYNC.md.\n"
+        "#sync: vdirsyncer sync\n"
+        "#sync_every: 5\n"
         "# individual roles: color <role>: <fg> [on <bg>] [bold] [dim] [underline] [inverse] [italic]\n"
         "# roles: cursor today busy busier event eventsel allday todo overdue duesoon tododone\n"
         "#        sel box panel err now field focus rule titlebar\n"
