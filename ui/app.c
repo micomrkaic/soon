@@ -27,6 +27,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "app.h"
+#include "../core/remind.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -81,6 +82,7 @@ typedef struct {
     bool itemmode;       /* Tab: hjkl/arrows move through the day's items */
     time_t disk_checked; /* last look for changes in a calendar directory */
     bool form_once;      /* the form edits one occurrence of a series: no Repeat fields */
+    long long alarm_checked;   /* alarms up to this moment have been announced */
     int sync_pid;        /* the running sync command, -1 none */
     time_t sync_due;     /* when to start the next one, 0 none planned */
     bool sync_again;     /* changed while it ran: once more after it */
@@ -302,6 +304,22 @@ static void sync_tick(app_t *a)
         a->sync_pid = proc_start(a->cfg.conf->sync, a->cfg.sync_log);
         if (a->sync_pid < 0) { a->sync_failed = true; set_msg(a, true, "sync: cannot start '%s'", a->cfg.conf->sync); }
     }
+}
+
+/* alarms that came due since the last look: on the status line, with the terminal bell */
+static void alarm_tick(app_t *a)
+{
+    long long now = a->cfg.now_utc ? a->cfg.now_utc() : (long long)time(NULL);
+    if (!a->alarm_checked || now < a->alarm_checked) { a->alarm_checked = now; return; }
+    if (now == a->alarm_checked) return;
+    alarm_hit_t h[8];
+    int n = remind_between(a->st, a->alarm_checked, now, h, 8);
+    a->alarm_checked = now;
+    if (!n) return;
+    char t[160], b[160];
+    remind_describe(a->st, &h[n - 1], now, t, sizeof t, b, sizeof b);
+    set_msg(a, false, "%s %s  \xC2\xB7  %s%s", a->cfg.unicode ? "\xE2\x8F\xB0" : "alarm:", t, b, n > 1 ? "  (and more)" : "");
+    term_write("\a", 1);
 }
 
 static void sync_now(app_t *a)
@@ -1028,6 +1046,12 @@ static void draw_details(app_t *a, const item_t *it, int x, int y, int w, int h)
         snprintf(s, sizeof s, "repeats %s%s%s", rs, it->nskips ? "  (with skips)" : "", nx);
         grid_field(&a->g, x, row++, s, w, S_NORMAL, a->cfg.unicode);
     }
+    if (row < last && it->alarm_kind != ALARM_NONE) {
+        char al[48];
+        model_format_alarm(it->alarm_kind, it->alarm_min, al, sizeof al);
+        snprintf(s, sizeof s, "alarm %s", al);
+        grid_field(&a->g, x, row++, s, w, S_NORMAL, a->cfg.unicode);
+    }
     if (row < last && is_occurrence(it)) {
         char r[16] = "";
         item_extra_get(it, "recurrence-id", r, sizeof r);
@@ -1703,7 +1727,7 @@ static const char *field_hint(const field_t *f)
     case F_DUR:    return "up/down presets · left/right by hour · or type 1h30";
     case F_TOGGLE: return "Space toggles";
     case F_PRI:    return "left/right or 1-5 · 0 none";
-    case F_CHOICE: return f->contacts ? "up/down pick a contact · type to narrow · Ctrl-U none" : f->optional ? "up/down pick a place · type to narrow · Ctrl-U none" : "up/down pick a place · type to narrow · or Name | lat lon | Zone";
+    case F_CHOICE: return f->list ? "up/down pick · type to narrow, or your own value" : f->contacts ? "up/down pick a contact · type to narrow · Ctrl-U none" : f->optional ? "up/down pick a place · type to narrow · Ctrl-U none" : "up/down pick a place · type to narrow · or Name | lat lon | Zone";
     case F_TAGS:   return "type tags · up/down pick · \xE2\x86\x92 adds/removes it · Ctrl-W last";
     }
     return "";
@@ -1774,8 +1798,11 @@ static int contact_matches(app_t *a, const char *text, const char **out, int max
 static int choice_matches(app_t *a, const field_t *f, const char **out, int max)
 {
     if (f->list) {
+        /* a preset as it stands (the field untouched, or one just picked) shows them all; typing narrows */
+        bool exact = false;
+        for (int i = 0; i < f->nlist; i++) if (!strcmp(f->text, f->list[i])) exact = true;
         int n = 0;
-        for (int i = 0; i < f->nlist && n < max; i++) if (str_iprefix(f->text, f->list[i])) out[n++] = f->list[i];
+        for (int i = 0; i < f->nlist && n < max; i++) if (exact || str_iprefix(f->text, f->list[i])) out[n++] = f->list[i];
         return n;
     }
     return f->contacts ? contact_matches(a, f->text, out, max) : place_matches(a, f->text, out, max);
@@ -2204,6 +2231,38 @@ static void add_repeat_fields(form_t *fm, const item_t *it, field_t **rep, field
     (*until)->day = it->rep.until;
 }
 
+static const char *const alarm_presets[] = {
+    "none", "at start", "5m before", "10m before", "15m before", "30m before", "1h before", "2h before", "1d before",
+    "on the day 07:00", "on the day 08:00", "on the day 09:00", "on the day 12:00", "on the day 18:00",
+};
+#define N_ALARM_PRESETS ((int)(sizeof alarm_presets / sizeof alarm_presets[0]))
+
+static field_t *add_alarm_field(form_t *fm, const item_t *it)
+{
+    field_t *f = form_add(fm, "Alarm", F_CHOICE);
+    f->list = alarm_presets; f->nlist = N_ALARM_PRESETS;
+    f->optional = true;
+    model_format_alarm(it->alarm_kind, it->alarm_min, f->text, sizeof f->text);   /* "none" when there is none, like Repeat */
+    for (int i = 0; i < N_ALARM_PRESETS; i++) if (!strcmp(alarm_presets[i], f->text)) f->choice = i;
+    return f;
+}
+
+/* the Alarm field onto the item, which by now has its final time: a timed event takes
+ * "before", an all-day event or a todo "on the day HH:MM" */
+static void apply_alarm_field(app_t *a, item_t *it, const field_t *f)
+{
+    int k, m;
+    if (!model_parse_alarm(f->text, &k, &m)) { set_msg(a, true, "alarm: cannot read '%s' (15m before, on the day 09:00, none); unchanged", f->text); return; }
+    bool timed = it->kind == ITEM_EVENT && it->start >= 0;
+    if (k == ALARM_AT && timed) {
+        if (m > it->start) { set_msg(a, true, "alarm: %02d:%02d is after the start; no alarm", m / 60, m % 60); k = ALARM_NONE; m = 0; }
+        else { m = it->start - m; k = ALARM_BEFORE; }
+    }
+    if (k == ALARM_BEFORE && !timed) { set_msg(a, true, "alarm: an all-day event or a todo takes a time on the day (on the day 09:00); unchanged"); return; }
+    it->alarm_kind = k;
+    it->alarm_min = m;
+}
+
 /* apply the Repeat / Repeat until fields to the item; "custom..." asks for the grammar */
 static void apply_repeat_fields(app_t *a, item_t *it, daynum_t day, const field_t *rep, const field_t *until)
 {
@@ -2251,6 +2310,7 @@ static bool event_form(app_t *a, item_t *it, bool is_new, bool allday_default)
     field_t *at = form_add(&fm, "Place", F_CHOICE);
     field_t *who = form_add(&fm, "Who", F_CHOICE);
     field_t *tags = form_add(&fm, "Tags", F_TAGS);
+    field_t *alarm = add_alarm_field(&fm, it);
     field_t *rep = NULL, *runtil = NULL;
     if (!a->form_once) add_repeat_fields(&fm, it, &rep, &runtil);
     until->optional = true;
@@ -2279,6 +2339,7 @@ static bool event_form(app_t *a, item_t *it, bool is_new, bool allday_default)
     store_set_str(&it->at, at->text);
     store_set_str(&it->who, who->text);
     store_set_str(&it->tags, tags->text);
+    apply_alarm_field(a, it, alarm);
     if (rep) apply_repeat_fields(a, it, it->day, rep, runtil);
     return true;
 }
@@ -2295,6 +2356,7 @@ static bool todo_form(app_t *a, item_t *it, bool is_new)
     field_t *pri = form_add(&fm, "Priority", F_PRI);
     field_t *who = form_add(&fm, "Who", F_CHOICE);
     field_t *tags = form_add(&fm, "Tags", F_TAGS);
+    field_t *alarm = add_alarm_field(&fm, it);
     field_t *rep = NULL, *runtil = NULL;
     if (!a->form_once) add_repeat_fields(&fm, it, &rep, &runtil);
     date->optional = true;
@@ -2317,6 +2379,7 @@ static bool todo_form(app_t *a, item_t *it, bool is_new)
     it->pri = pri->val;
     store_set_str(&it->who, who->text);
     store_set_str(&it->tags, tags->text);
+    apply_alarm_field(a, it, alarm);
     if (!rep) { /* one occurrence: never a series of its own */ }
     else if (it->day >= 0) apply_repeat_fields(a, it, it->day, rep, runtil); else it->rep.freq = REP_NONE;
     return true;
@@ -2587,6 +2650,7 @@ static void edit_selected(app_t *a)
         store_set_str(&it->who, copy.who);
         it->day = copy.day; it->start = copy.start; it->dur = copy.dur;
         it->until = copy.until; it->due = copy.due; it->pri = copy.pri; it->rep = copy.rep;
+        it->alarm_kind = copy.alarm_kind; it->alarm_min = copy.alarm_min;
         a->st->dirty = true;
         if (it->day >= 0) a->cur = it->day;
         if (it->start >= 0) a->cur_min = it->start;
@@ -3987,12 +4051,13 @@ int app_run(const app_config_t *cfg, daynum_t start_day)
         draw_all(&a);
         flush(&a);
         int k = term_read_key(1000);
-        if (k == KEY_NONE) { refresh_clock(&a); check_disk(&a); sync_tick(&a); continue; }
+        if (k == KEY_NONE) { refresh_clock(&a); check_disk(&a); sync_tick(&a); alarm_tick(&a); continue; }
         if (k == KEY_RESIZE) { resize(&a); continue; }
         if (k == KEY_EOF) break;
         refresh_clock(&a);
         check_disk(&a);
         sync_tick(&a);
+        alarm_tick(&a);
         handle_key(&a, k);
     }
     term_close();

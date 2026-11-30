@@ -293,6 +293,35 @@ static void test_ahead(void)
     quick_item_free(&it);
 }
 
+static void test_alarms(void)
+{
+    item_t it;
+    char msg[128];
+    CHECK_EQ(parse("Dentist fri 14:30 alarm:15m", &it, msg, sizeof msg), 0);
+    CHECK(it.alarm_kind == ALARM_BEFORE && it.alarm_min == 15 && !strcmp(it.title, "Dentist"));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Dentist fri 14:30 alarm:14:00", &it, msg, sizeof msg), 0);   /* a time: so many minutes before */
+    CHECK(it.alarm_kind == ALARM_BEFORE && it.alarm_min == 30);
+    quick_item_free(&it);
+    CHECK_EQ(parse("Pay rent due:dec 10 alarm:9:00", &it, msg, sizeof msg), 0);
+    CHECK(it.kind == ITEM_TODO && it.alarm_kind == ALARM_AT && it.alarm_min == 540 && !strcmp(it.title, "Pay rent"));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Conference * dec 14 alarm:8:00", &it, msg, sizeof msg), 0);
+    CHECK(it.alarm_kind == ALARM_AT && it.alarm_min == 480);
+    quick_item_free(&it);
+    /* what does not fit is dropped with a word, not an error */
+    CHECK_EQ(parse("Pay rent due:dec 10 alarm:15m", &it, msg, sizeof msg), 0);
+    CHECK(it.alarm_kind == ALARM_NONE && msg[0]);
+    quick_item_free(&it);
+    CHECK_EQ(parse("Read Thain alarm:9:00", &it, msg, sizeof msg), 0);
+    CHECK(it.alarm_kind == ALARM_NONE && msg[0]);
+    quick_item_free(&it);
+    CHECK_EQ(parse("Dentist fri 14:30 alarm:16:00", &it, msg, sizeof msg), 0);
+    CHECK(it.alarm_kind == ALARM_NONE && msg[0]);
+    quick_item_free(&it);
+    CHECK(parse("Dentist fri 14:30 alarm:soonish", &it, msg, sizeof msg) != 0);
+}
+
 static void test_errors(void)
 {
     item_t it;
@@ -315,6 +344,7 @@ int main(void)
     test_ambiguity();
     test_ranges();
     test_ahead();
+    test_alarms();
     test_errors();
     CHECK_DONE("quick");
 }

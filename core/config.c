@@ -125,6 +125,8 @@ int config_parse(config_t *c, const char *text, char *err, int errlen)
             snprintf(c->tags, sizeof c->tags, "%s", v);
         } else if (!strcmp(key, "sync")) {
             snprintf(c->sync, sizeof c->sync, "%s", v);
+        } else if (!strcmp(key, "notify")) {
+            snprintf(c->notify, sizeof c->notify, "%s", v);
         } else if (!strcmp(key, "sync_every")) {
             n = atoi(v);
             ok = n >= 0 && n <= 1440 && (*v == '0' || n > 0);
@@ -186,6 +188,10 @@ const char *config_template(void)
         "# and on R; its output goes to ~/.local/state/soon/sync.log. See SYNC.md.\n"
         "#sync: vdirsyncer sync\n"
         "#sync_every: 5\n"
+        "# how soon remind (run every minute by a timer, see README) shows an alarm; the text is in\n"
+        "# $SOON_TITLE and $SOON_BODY. Default: notify-send on Linux, a notification on macOS.\n"
+        "# off: print it only.\n"
+        "#notify: notify-send -a soon -- \"$SOON_TITLE\" \"$SOON_BODY\"\n"
         "# individual roles: color <role>: <fg> [on <bg>] [bold] [dim] [underline] [inverse] [italic]\n"
         "# roles: cursor today busy busier event eventsel allday todo overdue duesoon tododone\n"
         "#        sel box panel err now field focus rule titlebar\n"

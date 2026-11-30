@@ -329,6 +329,31 @@ static void kept_lines_out(sbuf_t *b, const item_t *it)
     }
 }
 
+/* the item's alarm as a VALARM: before a timed event's start; at a time on an all-day
+ * event's day (relative to its DTSTART date); for a todo, relative to its DTSTART date
+ * when it repeats, else at the moment on its due (or scheduled) day */
+static void alarm_out(sbuf_t *b, store_t *st, const item_t *it)
+{
+    char trig[96];
+    bool timed = it->kind == ITEM_EVENT && it->start >= 0;
+    if (it->alarm_kind == ALARM_BEFORE && timed) {
+        if (it->alarm_min == 0) snprintf(trig, sizeof trig, "TRIGGER:PT0S");
+        else snprintf(trig, sizeof trig, "TRIGGER:-PT%dM", it->alarm_min);
+    } else if (it->alarm_kind == ALARM_AT && !timed && (it->kind == ITEM_EVENT || item_is_repeating(it)) && it->day >= 0) {
+        snprintf(trig, sizeof trig, "TRIGGER:PT%dH%dM", it->alarm_min / 60, it->alarm_min % 60);
+    } else if (it->alarm_kind == ALARM_AT && it->kind == ITEM_TODO) {
+        daynum_t d = it->due >= 0 ? it->due : it->day;
+        if (d < 0) return;
+        char u[32];
+        utc_stamp(u, sizeof u, wall_utc(zone_for(st, it, d), d, it->alarm_min));
+        snprintf(trig, sizeof trig, "TRIGGER;VALUE=DATE-TIME:%s", u);
+    } else return;
+    sb_puts(b, "BEGIN:VALARM\r\nACTION:DISPLAY\r\n");
+    ics_prop(b, "DESCRIPTION", it->title && *it->title ? it->title : "Reminder");
+    ics_raw(b, trig);
+    sb_puts(b, "END:VALARM\r\n");
+}
+
 static void export_item(sbuf_t *b, store_t *st, const item_t *it, const char *stamp)
 {
     char uid[512], line[160], s2[32];
@@ -405,6 +430,7 @@ static void export_item(sbuf_t *b, store_t *st, const item_t *it, const char *st
     }
     categories(b, it->tags);
     if (!master) rrule_out(b, st, it, zone);
+    alarm_out(b, st, it);
     kept_lines_out(b, it);
     sb_printf(b, "END:%s\r\n", comp);
 }
@@ -680,6 +706,53 @@ typedef struct {
     dt_t recid;
 } pending_t;
 
+/* the first alarm of a component, read into alarm_kind/alarm_min when soon can say it;
+ * `block` holds its lines for keeping verbatim when it cannot */
+typedef struct {
+    bool have, rel, end;     /* rel: a duration (minutes in `min`), else an instant in `abs` */
+    int min;
+    dt_t abs;
+    sbuf_t block;
+} alarm_in_t;
+
+static bool alarm_take(store_t *st, item_t *it, const alarm_in_t *al, const char *ez)
+{
+    bool timed = it->kind == ITEM_EVENT && it->start >= 0;
+    if (timed) {
+        if (al->end) return false;
+        int before;
+        if (al->rel) before = -al->min;
+        else {
+            long long t0 = wall_utc(ez ? ez : zone_for(st, it, it->day), it->day, it->start);
+            long long ta;
+            if (al->abs.utc) ta = (long long)al->abs.day * 86400 + al->abs.hh * 3600 + al->abs.mm * 60;
+            else return false;
+            if ((t0 - ta) % 60) return false;
+            before = (int)((t0 - ta) / 60);
+        }
+        if (before < 0 || before > 7 * 1440) return false;
+        it->alarm_kind = ALARM_BEFORE; it->alarm_min = before;
+        return true;
+    }
+    /* all-day event or todo: a time on its day */
+    daynum_t anchor = it->kind == ITEM_TODO && !item_is_repeating(it) && it->due >= 0 ? it->due : it->day;
+    if (anchor < 0) return false;
+    int m;
+    if (al->rel) {
+        if (al->end && !(it->kind == ITEM_TODO && it->due >= 0 && anchor == it->due)) return false;
+        if (!al->end && anchor != it->day) return false;
+        m = al->min;
+    } else {
+        daynum_t d; int mm;
+        to_local_in(st, zone_for(st, it, anchor), &al->abs, &d, &mm);
+        if (d != anchor || mm < 0) return false;
+        m = mm;
+    }
+    if (m < 0 || m >= 1440) return false;
+    it->alarm_kind = ALARM_AT; it->alarm_min = m;
+    return true;
+}
+
 /* add, or replace keeping the id; frees nothing of `it` (ownership moves on replace) */
 static void put_item(store_t *st, int idx, item_t *it, import_report_t *rep)
 {
@@ -731,6 +804,9 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
     int duration = -1;
     char uid[512] = "", status[32] = "", rrule[512] = "", exparams[256] = "", exdates[2048] = "", placespec[200] = "", donespec[32] = "";
     const char *ez = NULL;
+    alarm_in_t al;
+    memset(&al, 0, sizeof al);
+    bool in_alarm = false, alarm_ok = false, alarm_kind_ok = false;
     pending_t *pend = NULL;
     int npend = 0;
 
@@ -740,6 +816,9 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
             in = true;
             depth = 0;
             have_start = have_end = have_due = have_completed = have_recid = false;
+            free(al.block.s);
+            memset(&al, 0, sizeof al);
+            in_alarm = false;
             duration = -1;
             uid[0] = status[0] = rrule[0] = exparams[0] = exdates[0] = placespec[0] = donespec[0] = 0;
             ez = NULL;
@@ -803,6 +882,21 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
                 char d[16]; int hh = 0, mm = 0;
                 if (sscanf(donespec, "%15s %d:%d", d, &hh, &mm) >= 1 && model_parse_date(d, &it.done_day)) it.done_min = hh * 60 + mm;
             }
+            if (al.have) {
+                if (!alarm_take(st, &it, &al, it.kind == ITEM_EVENT ? ez : NULL)) {
+                    /* not one soon can express: kept as it was */
+                    for (const char *q = al.block.s; q && *q;) {
+                        const char *e = strchr(q, '\n');
+                        char l[1024];
+                        snprintf(l, sizeof l, "%.*s", (int)(e ? e - q : (long)strlen(q)), q);
+                        keep_line(&it, l);
+                        if (!e) break;
+                        q = e + 1;
+                    }
+                }
+                free(al.block.s);
+                memset(&al, 0, sizeof al);
+            }
             if (have_recid && uid[0]) {
                 /* one occurrence of a series: matched to it once every component is read */
                 pend = realloc(pend, (size_t)(npend + 1) * sizeof *pend);
@@ -839,6 +933,50 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
             continue;
         }
         snprintf(raw, sizeof raw, "%s", line);
+        /* the first alarm is read; it is kept as lines only if it cannot be said as alarm: */
+        if (in_alarm) {
+            if (depth == 1 && str_ieq(line, "END:VALARM")) {
+                depth = 0;
+                in_alarm = false;
+                sb_printf(&al.block, "%s\n", raw);
+                al.have = alarm_ok && alarm_kind_ok;
+                if (!al.have) {   /* flush it as kept lines right away */
+                    for (const char *q = al.block.s; q && *q;) {
+                        const char *e = strchr(q, '\n');
+                        char l[1024];
+                        snprintf(l, sizeof l, "%.*s", (int)(e ? e - q : (long)strlen(q)), q);
+                        keep_line(&it, l);
+                        if (!e) break;
+                        q = e + 1;
+                    }
+                    free(al.block.s);
+                    memset(&al, 0, sizeof al);
+                }
+                continue;
+            }
+            sb_printf(&al.block, "%s\n", raw);
+            if (str_iprefix("BEGIN:", line)) depth++;
+            else if (str_iprefix("END:", line)) depth--;
+            else if (depth == 1 && (str_ieq(line, "ACTION:DISPLAY") || str_ieq(line, "ACTION:AUDIO"))) alarm_kind_ok = true;
+            else if (depth == 1 && str_iprefix("TRIGGER", line)) {
+                char *c = strchr(line, ':');
+                if (c) {
+                    *c = 0;
+                    const char *v = c + 1, *params = line + 7;
+                    al.end = strstr(params, "RELATED=END") != NULL;
+                    if (strstr(params, "VALUE=DATE-TIME")) { al.rel = false; alarm_ok = parse_dt("", v, &al.abs); }
+                    else { int mm = parse_duration(v); al.rel = true; al.min = mm; alarm_ok = !(mm == -1 && v[0] != '-'); }
+                }
+            }
+            continue;
+        }
+        if (depth == 0 && !al.have && !al.block.s && str_ieq(line, "BEGIN:VALARM")) {
+            in_alarm = true;
+            alarm_ok = alarm_kind_ok = false;
+            depth = 1;
+            sb_printf(&al.block, "%s\n", raw);
+            continue;
+        }
         /* sub-components are kept whole, line by line, and not read as the item's properties */
         if (str_iprefix("BEGIN:", line)) { depth++; keep_line(&it, raw); continue; }
         if (depth > 0) { if (str_iprefix("END:", line)) depth--; keep_line(&it, raw); continue; }
@@ -877,6 +1015,7 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
         }
     }
     if (in) item_free_strings(&it);
+    free(al.block.s);
 
     for (int i = 0; i < npend; i++) {
         item_t *o = &pend[i].it;

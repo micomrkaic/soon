@@ -30,6 +30,7 @@
  *   palette: default         default | mono (mono uses no colour: weight, underline, italic, inverse)
  *   sync: vdirsyncer sync    shell command that syncs the calendar directory (empty: no sync)
  *   sync_every: 5            minutes between syncs while the app is open (0: only on changes and R)
+ *   notify: CMD              how soon remind shows an alarm ($SOON_TITLE, $SOON_BODY); off: print only
  *   color <role>: <fg> [on <bg>] [bold] [dim] [underline] [inverse] [italic]
  *       roles: cursor today busy busier event eventsel allday todo overdue duesoon
  *              tododone sel box panel err now field focus rule titlebar
@@ -61,6 +62,7 @@ typedef struct {
     char palette[16];
     char sync[512];               /* sync command; "" = none */
     int sync_every;               /* minutes */
+    char notify[512];             /* soon remind's command; "" = the platform's default, "off" = print only */
     cfg_style_t colors[N_ROLES];
     bool color_set[N_ROLES];
 } config_t;

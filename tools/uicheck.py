@@ -27,7 +27,7 @@ EVENT_DATE = "2026-11-12"
 # name, editor script (or None), keys, expected substrings, forbidden substrings
 CASES = [
     ("form: Enter advances, last field saves", None,
-     ["T", "Blood work", "ENTER", ".", "ENTER", "ENTER", "2", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "DUMP"],
+     ["T", "Blood work", "ENTER", ".", "ENTER", "ENTER", "2", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "DUMP"],
      ["Blood work"], ["New todo"]),
     ("form: Ctrl-Enter saves from the title", None,
      ["T", "Via kitty", CTRL_ENTER, "DUMP"], ["Via kitty"], ["New todo"]),
@@ -58,6 +58,12 @@ CASES = [
     ("e on a repeating item: n changes nothing", None,
      ["TAB", "e", "n", "DUMP"],
      ["Daily stretch"], ["Edit todo", "Edit this occurrence"]),
+    ("form: the Alarm field, and the details panel", None,
+     ["a", "Vet", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "DOWN", "DOWN", "DOWN", "DOWN", "DUMP", CTRL_S, "TAB", "DUMP"],
+     ["Alarm", "15m before", "alarm 15m before"], []),
+    ("form: the Repeat presets are reachable with the arrows", None,
+     ["a", "Yoga", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "DOWN", "DOWN", "DOWN", CTRL_S, "TAB", "DUMP"],
+     ["repeats weekly"], []),
     ("search sheet", None,
      ["/", "medical", "ENTER", "DUMP", "ESC"], ["search: medical", "2 hits"], []),
     ("sheets cycle and the contacts shortcut", None,

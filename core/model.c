@@ -236,6 +236,41 @@ void item_group_uid(const item_t *it, char *out, size_t n)
 
 static void append_line(char **field, const char *line);
 
+bool model_parse_alarm(const char *s, int *kind, int *min)
+{
+    char buf[64];
+    size_t n = 0;
+    while (*s == ' ') s++;
+    for (; *s && n + 1 < sizeof buf; s++) buf[n++] = (char)tolower((unsigned char)*s);
+    while (n && buf[n - 1] == ' ') n--;
+    buf[n] = 0;
+    if (!n || !strcmp(buf, "none") || !strcmp(buf, "off")) { *kind = ALARM_NONE; *min = 0; return true; }
+    if (!strcmp(buf, "at start") || !strcmp(buf, "0") || !strcmp(buf, "0m")) { *kind = ALARM_BEFORE; *min = 0; return true; }
+    const char *p = buf;
+    if (!strncmp(p, "on the day ", 11)) p += 11;
+    int m;
+    if (strchr(p, ':')) {
+        if (!model_parse_time(p, &m)) return false;
+        *kind = ALARM_AT; *min = m;
+        return true;
+    }
+    char d[sizeof buf];
+    memcpy(d, p, strlen(p) + 1);
+    char *b = strstr(d, " before");
+    if (b && !b[7]) *b = 0;
+    if (!model_parse_dur(d, &m) || m < 0 || m > 7 * 1440) return false;
+    *kind = ALARM_BEFORE; *min = m;
+    return true;
+}
+
+void model_format_alarm(int kind, int min, char *out, size_t n)
+{
+    if (kind == ALARM_BEFORE && min == 0) snprintf(out, n, "at start");
+    else if (kind == ALARM_BEFORE) { char d[16]; model_format_dur(min, d, sizeof d); snprintf(out, n, "%s before", d); }
+    else if (kind == ALARM_AT) snprintf(out, n, "on the day %02d:%02d", min / 60, min % 60);
+    else snprintf(out, n, "none");
+}
+
 bool item_occurrence_copy(const item_t *series, daynum_t day, item_t *out)
 {
     if (!item_is_repeating(series) || !item_occurs_on(series, day) || item_skipped(series, day)) return false;
@@ -734,6 +769,7 @@ static void apply_field(item_t *it, const char *key, const char *val, const char
     else if (!strcmp(key, "status")) store_set_str(&it->status, val);
     else if (!strcmp(key, "note")) append_line(&it->note, val);
     else if (!strcmp(key, "pri")) { it->pri = atoi(val); if (it->pri < 1 || it->pri > 5) it->pri = 0; }
+    else if (!strcmp(key, "alarm")) { if (!model_parse_alarm(val, &it->alarm_kind, &it->alarm_min)) append_line(&it->extra, line); }
     else if (!strcmp(key, "repeat")) { if (!repeat_parse(val, &it->rep)) append_line(&it->extra, line); }
     else if (!strcmp(key, "skip")) {
         char ds[16];
@@ -931,6 +967,8 @@ static void put_item(sbuf_t *b, const item_t *it)
         sb_printf(b, "  done: %s %02d:%02d\n", ds, it->done_min / 60, it->done_min % 60);
     }
     if (it->pri) sb_printf(b, "  pri: %d\n", it->pri);
+    if (it->alarm_kind == ALARM_BEFORE) { char d[16]; model_format_dur(it->alarm_min, d, sizeof d); sb_printf(b, "  alarm: %s\n", it->alarm_min ? d : "0m"); }
+    else if (it->alarm_kind == ALARM_AT) sb_printf(b, "  alarm: %02d:%02d\n", it->alarm_min / 60, it->alarm_min % 60);
     if (it->rep.freq != REP_NONE) { char rs[128]; repeat_format(&it->rep, rs, sizeof rs); sb_printf(b, "  repeat: %s\n", rs); }
     if (it->nskips) {
         sb_put(b, "  skip:", 7);

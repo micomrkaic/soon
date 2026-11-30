@@ -249,7 +249,7 @@ int quick_parse(const char *line, daynum_t today, item_t *out, char *msg, size_t
     if (n == 0) { add_msg(msg, msglen, "nothing on the line"); return -1; }
 
     daynum_t day = -1, due = -1, until = -1;
-    int start = -1, end = -1, dur = 0, pri = 0;
+    int start = -1, end = -1, dur = 0, pri = 0, akind = ALARM_NONE, amin = 0;
     bool allday = false, have_date = false, have_time = false;
     char tags[256] = "", place[256] = "", who[256] = "";
     repeat_t rep;
@@ -290,6 +290,9 @@ int quick_parse(const char *line, daynum_t today, item_t *out, char *msg, size_t
             int more = s[4] ? date_words(s + 4, t, n, i + 1, today, &due) : -1;
             if (more < 0) { add_msg(msg, msglen, "cannot read the due: date"); return -1; }
             for (int j = i; j <= i + more; j++) t[j].claimed = true;
+        } else if (!strncmp(s, "alarm:", 6) || !strncmp(s, "Alarm:", 6)) {
+            if (!model_parse_alarm(s + 6, &akind, &amin) || akind == ALARM_NONE) { add_msg(msg, msglen, "cannot read the alarm: (alarm:15m, alarm:9:00)"); return -1; }
+            t[i].claimed = true;
         } else if (s[0] == '+' && s[1] && !all_digits(s + 1)) {
             int d2;
             if (model_parse_dur(s + 1, &d2)) {       /* +1h30; "+2w" falls through to the dates */
@@ -360,6 +363,21 @@ int quick_parse(const char *line, daynum_t today, item_t *out, char *msg, size_t
         out->rep = rep;
         if (out->day < 0) out->day = today;     /* a repeat needs a start */
     }
+    if (akind != ALARM_NONE) {
+        bool timed = out->kind == ITEM_EVENT && out->start >= 0;
+        if (akind == ALARM_AT && timed) {
+            if (amin <= out->start) { akind = ALARM_BEFORE; amin = out->start - amin; }
+            else { add_msg(msg, msglen, "alarm after the start; dropped"); akind = ALARM_NONE; }
+        } else if (akind == ALARM_BEFORE && !timed) {
+            add_msg(msg, msglen, "an all-day event or todo takes alarm:HH:MM; alarm dropped");
+            akind = ALARM_NONE;
+        } else if (!timed && out->day < 0 && out->due < 0) {
+            add_msg(msg, msglen, "an undated todo has no day for its alarm; dropped");
+            akind = ALARM_NONE;
+        }
+        out->alarm_kind = akind;
+        out->alarm_min = akind == ALARM_NONE ? 0 : amin;
+    }
     return 0;
 }
 
@@ -398,6 +416,6 @@ const char *quick_cheatsheet(void)
         "# a time makes an event; otherwise a todo (undated without a date)\n"
         "# dates: thu, tomorrow, 5.11., sep 14, next fri, eom   time: 24h\n"
         "# a date without its year that has passed is the next one (fri, sep 14)\n"
-        "# #tag @place &who !1-5 due:DATE +45m * (all-day) every ... (last)\n"
+        "# #tag @place &who !1-5 due:DATE +45m alarm:15m|alarm:9:00 * (all-day) every ... (last)\n"
         "# \"quoted words\" always stay in the title\n";
 }

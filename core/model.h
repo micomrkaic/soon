@@ -27,6 +27,7 @@
 #include "civil.h"
 
 typedef enum { ITEM_EVENT = 0, ITEM_TODO = 1 } item_kind_t;
+enum { ALARM_NONE = 0, ALARM_BEFORE = 1, ALARM_AT = 2 };
 
 typedef struct {
     char *name;
@@ -63,6 +64,9 @@ typedef struct {
     daynum_t done_day;   /* todo completion; -1 = not done */
     int done_min;
     int pri;             /* 1..5, 0 = unset */
+    int alarm_kind;      /* ALARM_NONE (0), ALARM_BEFORE: alarm_min before a timed event's start,
+                          * ALARM_AT: at minute alarm_min of the day (all-day events, todos) */
+    int alarm_min;
     char *title, *at, *tags, *note, *who, *status;
     char *extra;         /* unknown field lines, kept verbatim, '\n'-joined */
     repeat_t rep;
@@ -178,5 +182,9 @@ bool model_parse_time(const char *s, int *minutes);        /* H:MM or HH:MM */
 bool model_parse_dur(const char *s, int *minutes);         /* 45m 1h 1h30 2d 90 */
 void model_format_dur(int minutes, char *out, size_t n);
 void model_format_date(daynum_t d, char *out, size_t n);
+/* alarms: "15m", "1h30", "1d", "15m before", "at start" -> before; "09:00", "on the day 9:00" -> at;
+ * "" or "none" -> none. Returns false for anything else. */
+bool model_parse_alarm(const char *s, int *kind, int *min);
+void model_format_alarm(int kind, int min, char *out, size_t n);   /* "15m before", "on the day 09:00", "none" */
 
 #endif
