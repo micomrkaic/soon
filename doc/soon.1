@@ -202,8 +202,10 @@ cannot be read come back once for fixing.
 New event, new todo, through a form.
 .TP
 .BR e " " x " " m " " d
-Edit, mark done, move, delete the selected item. Deleting one occurrence
-of a repeating item asks whether to skip only that occurrence.
+Edit, mark done, move, delete the selected item. On a repeating item,
+editing, moving and deleting ask whether to change only the occurrence
+under the cursor or the whole series. An edited or moved occurrence
+becomes an item of its own that replaces that day of the series.
 .TP
 .B E
 Edit the selected item as its text block (see

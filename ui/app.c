@@ -80,6 +80,7 @@ typedef struct {
     int sel;
     bool itemmode;       /* Tab: hjkl/arrows move through the day's items */
     time_t disk_checked; /* last look for changes in a calendar directory */
+    bool form_once;      /* the form edits one occurrence of a series: no Repeat fields */
     int sync_pid;        /* the running sync command, -1 none */
     time_t sync_due;     /* when to start the next one, 0 none planned */
     bool sync_again;     /* changed while it ran: once more after it */
@@ -963,6 +964,10 @@ static void agenda_line(app_t *a, int y, int x, int w, const item_t *it, bool se
 }
 
 /* full attributes of one item, in a box of the given size */
+static bool is_occurrence(const item_t *it);
+static int ask_scope(app_t *a, const item_t *it, const char *verb);
+static void change_occurrence(app_t *a, int si, daynum_t day, bool move);
+
 static void draw_details(app_t *a, const item_t *it, int x, int y, int w, int h)
 {
     if (w < 20 || h < 2) return;
@@ -1022,6 +1027,12 @@ static void draw_details(app_t *a, const item_t *it, int x, int y, int w, int h)
         if (n >= 0) { char nd[32]; format_day(n, nd, sizeof nd, false); snprintf(nx, sizeof nx, "  \xC2\xB7  next %s", nd); }
         snprintf(s, sizeof s, "repeats %s%s%s", rs, it->nskips ? "  (with skips)" : "", nx);
         grid_field(&a->g, x, row++, s, w, S_NORMAL, a->cfg.unicode);
+    }
+    if (row < last && is_occurrence(it)) {
+        char r[16] = "";
+        item_extra_get(it, "recurrence-id", r, sizeof r);
+        snprintf(s, sizeof s, "one occurrence of a series, changed (was %s)", r);
+        grid_field(&a->g, x, row++, s, w, S_DIM, a->cfg.unicode);
     }
     if (row < last && it->tags) { snprintf(s, sizeof s, "tags  %s", it->tags); grid_field(&a->g, x, row++, s, w, S_DIM, a->cfg.unicode); }
     if (row < last && it->who) {
@@ -2229,7 +2240,7 @@ static bool event_form(app_t *a, item_t *it, bool is_new, bool allday_default)
 {
     form_t fm;
     memset(&fm, 0, sizeof fm);
-    fm.title = is_new ? "New event" : "Edit event";
+    fm.title = a->form_once ? "Edit this occurrence" : is_new ? "New event" : "Edit event";
     fm.require_title = true;
     field_t *title = form_add(&fm, "Title", F_TEXT);
     field_t *date = form_add(&fm, "Date", F_DATE);
@@ -2240,8 +2251,8 @@ static bool event_form(app_t *a, item_t *it, bool is_new, bool allday_default)
     field_t *at = form_add(&fm, "Place", F_CHOICE);
     field_t *who = form_add(&fm, "Who", F_CHOICE);
     field_t *tags = form_add(&fm, "Tags", F_TAGS);
-    field_t *rep, *runtil;
-    add_repeat_fields(&fm, it, &rep, &runtil);
+    field_t *rep = NULL, *runtil = NULL;
+    if (!a->form_once) add_repeat_fields(&fm, it, &rep, &runtil);
     until->optional = true;
     at->optional = true;
     who->optional = true;
@@ -2268,7 +2279,7 @@ static bool event_form(app_t *a, item_t *it, bool is_new, bool allday_default)
     store_set_str(&it->at, at->text);
     store_set_str(&it->who, who->text);
     store_set_str(&it->tags, tags->text);
-    apply_repeat_fields(a, it, it->day, rep, runtil);
+    if (rep) apply_repeat_fields(a, it, it->day, rep, runtil);
     return true;
 }
 
@@ -2276,7 +2287,7 @@ static bool todo_form(app_t *a, item_t *it, bool is_new)
 {
     form_t fm;
     memset(&fm, 0, sizeof fm);
-    fm.title = is_new ? "New todo" : "Edit todo";
+    fm.title = a->form_once ? "Edit this occurrence" : is_new ? "New todo" : "Edit todo";
     fm.require_title = true;
     field_t *title = form_add(&fm, "Title", F_TEXT);
     field_t *date = form_add(&fm, "Scheduled", F_DATE);
@@ -2284,8 +2295,8 @@ static bool todo_form(app_t *a, item_t *it, bool is_new)
     field_t *pri = form_add(&fm, "Priority", F_PRI);
     field_t *who = form_add(&fm, "Who", F_CHOICE);
     field_t *tags = form_add(&fm, "Tags", F_TAGS);
-    field_t *rep, *runtil;
-    add_repeat_fields(&fm, it, &rep, &runtil);
+    field_t *rep = NULL, *runtil = NULL;
+    if (!a->form_once) add_repeat_fields(&fm, it, &rep, &runtil);
     date->optional = true;
     due->optional = true;
     who->optional = true;
@@ -2306,7 +2317,8 @@ static bool todo_form(app_t *a, item_t *it, bool is_new)
     it->pri = pri->val;
     store_set_str(&it->who, who->text);
     store_set_str(&it->tags, tags->text);
-    if (it->day >= 0) apply_repeat_fields(a, it, it->day, rep, runtil); else it->rep.freq = REP_NONE;
+    if (!rep) { /* one occurrence: never a series of its own */ }
+    else if (it->day >= 0) apply_repeat_fields(a, it, it->day, rep, runtil); else it->rep.freq = REP_NONE;
     return true;
 }
 
@@ -2552,6 +2564,12 @@ static void edit_selected(app_t *a)
     int si = selected(a);
     if (si < 0) { set_msg(a, true, "nothing selected on this day"); return; }
     item_t *it = &a->st->items[si];
+    if (item_is_repeating(it) && item_occurs_on(it, a->cur)) {
+        int c = ask_scope(a, it, "edit");
+        if (!c) return;
+        if (c == 'o') { change_occurrence(a, si, a->cur, false); return; }
+        it = &a->st->items[si];
+    }
     item_t copy = *it;                       /* scalar fields; strings re-owned below */
     copy.title = copy.at = copy.tags = copy.note = copy.who = copy.status = copy.extra = NULL;
     store_set_str(&copy.title, it->title);
@@ -2559,7 +2577,9 @@ static void edit_selected(app_t *a)
     store_set_str(&copy.tags, it->tags);
     store_set_str(&copy.who, it->who);
     copy.skips = NULL; copy.nskips = 0;
+    a->form_once = is_occurrence(it);        /* an occurrence changed before stays one */
     bool ok = it->kind == ITEM_EVENT ? event_form(a, &copy, false, false) : todo_form(a, &copy, false);
+    a->form_once = false;
     if (ok) {
         store_set_str(&it->title, copy.title);
         store_set_str(&it->at, copy.at);
@@ -2581,6 +2601,11 @@ static void move_selected(app_t *a)
     ensure_selection(a);
     int si = selected(a);
     if (si < 0) { set_msg(a, true, "nothing selected on this day"); return; }
+    if (item_is_repeating(&a->st->items[si]) && item_occurs_on(&a->st->items[si], a->cur)) {
+        int c = ask_scope(a, &a->st->items[si], "move");
+        if (!c) return;
+        if (c == 'o') { change_occurrence(a, si, a->cur, true); return; }
+    }
     daynum_t d = a->st->items[si].day >= 0 ? a->st->items[si].day : a->cur;
     if (!pick_date(a, &d, NULL, NULL)) return;
     item_t *it = &a->st->items[si];
@@ -2602,25 +2627,67 @@ static void toggle_done(app_t *a)
     save(a);
 }
 
+/* a repeating item: "(o)nly this occurrence, (a)ll occurrences, or (n)o?"; returns 'o', 'a' or 0 */
+static int ask_scope(app_t *a, const item_t *it, const char *verb)
+{
+    char q[300];
+    snprintf(q, sizeof q, "'%.120s' repeats: %s (o)nly this occurrence, (a)ll occurrences, or (n)o? ", it->title ? it->title : "", verb);
+    int y = STATUS_Y(a);
+    grid_fill(&a->g, 0, y, a->W, 1, ' ', S_NORMAL);
+    grid_puts(&a->g, 0, y, q, a->W, S_BOLD);
+    flush(a);
+    for (;;) {
+        int k = term_read_key(-1);
+        if (k == 'o' || k == 'O') return 'o';
+        if (k == 'a' || k == 'A') return 'a';
+        if (k == KEY_RESIZE) { resize(a); draw_all(a); grid_fill(&a->g, 0, STATUS_Y(a), a->W, 1, ' ', S_NORMAL); grid_puts(&a->g, 0, STATUS_Y(a), q, a->W, S_BOLD); flush(a); continue; }
+        if (k == KEY_EOF) { a->quit = true; return 0; }
+        if (k >= 0) return 0;
+    }
+}
+
+static bool is_occurrence(const item_t *it)
+{
+    char v[8];
+    return item_extra_get(it, "series", v, sizeof v);
+}
+
+/* the occurrence on `day` of series si becomes an item of its own, edited in the form or moved
+ * with the date picker; nothing changes unless that is confirmed */
+static void change_occurrence(app_t *a, int si, daynum_t day, bool move)
+{
+    item_t ov;
+    if (!item_occurrence_copy(&a->st->items[si], day, &ov)) { set_msg(a, true, "no occurrence on this day"); return; }
+    bool ok;
+    if (move) {
+        daynum_t d = day;
+        ok = pick_date(a, &d, NULL, NULL);
+        if (ok) { if (ov.until >= 0) ov.until += d - ov.day; ov.day = d; }
+    } else {
+        a->form_once = true;
+        ok = ov.kind == ITEM_EVENT ? event_form(a, &ov, false, false) : todo_form(a, &ov, false);
+        a->form_once = false;
+    }
+    int k = ok ? store_add_override(a->st, si, &ov) : -1;
+    item_free_strings(&ov);
+    if (k < 0) return;
+    const item_t *n = &a->st->items[k];
+    if (n->day >= 0) a->cur = n->day;
+    if (n->start >= 0) a->cur_min = n->start;
+    select_store_index(a, k);
+    set_msg(a, false, "this occurrence changed; the series goes on as before");
+    save(a);
+}
+
 /* delete an item; for a repeating one, ask whether to skip this occurrence or drop the series */
 static void delete_item_at(app_t *a, int si, daynum_t day)
 {
     item_t *it = &a->st->items[si];
     char q[300];
     if (item_is_repeating(it)) {
-        snprintf(q, sizeof q, "'%.120s' repeats: delete (o)nly this occurrence, (a)ll occurrences, or (n)o? ", it->title ? it->title : "");
-        int y = STATUS_Y(a);
-        grid_fill(&a->g, 0, y, a->W, 1, ' ', S_NORMAL);
-        grid_puts(&a->g, 0, y, q, a->W, S_BOLD);
-        flush(a);
-        for (;;) {
-            int k = term_read_key(-1);
-            if (k == 'o' || k == 'O') { item_add_skip(it, day); a->st->dirty = true; save(a); return; }
-            if (k == 'a' || k == 'A') break;
-            if (k == KEY_RESIZE) { resize(a); draw_all(a); flush(a); continue; }
-            if (k == KEY_EOF) { a->quit = true; return; }
-            if (k >= 0) return;
-        }
+        int c = ask_scope(a, it, "delete");
+        if (!c) return;
+        if (c == 'o') { item_add_skip(it, day); a->st->dirty = true; save(a); return; }
     } else {
         snprintf(q, sizeof q, "delete '%.200s'? (y/n) ", it->title ? it->title : "");
         if (!confirm(a, q)) return;

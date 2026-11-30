@@ -234,6 +234,62 @@ void item_group_uid(const item_t *it, char *out, size_t n)
     if (!item_extra_get(it, "series", out, n)) item_uid(it, out, n);
 }
 
+static void append_line(char **field, const char *line);
+
+bool item_occurrence_copy(const item_t *series, daynum_t day, item_t *out)
+{
+    if (!item_is_repeating(series) || !item_occurs_on(series, day) || item_skipped(series, day)) return false;
+    char uid[512], line[600], ds[16];
+    item_uid(series, uid, sizeof uid);
+    *out = *series;
+    out->title = xstrdup(series->title);
+    out->at = xstrdup(series->at);
+    out->tags = xstrdup(series->tags);
+    out->note = xstrdup(series->note);
+    out->who = xstrdup(series->who);
+    out->status = xstrdup(series->status);
+    out->extra = NULL;
+    out->skips = NULL;
+    out->nskips = 0;
+    out->id[0] = 0;
+    /* the series' other fields travel along (alarms, X-APPLE-...), but not its identity */
+    if (series->extra) {
+        for (const char *p = series->extra; *p;) {
+            const char *e = strchr(p, '\n');
+            size_t len = e ? (size_t)(e - p) : strlen(p);
+            bool own = (len >= 6 && !strncmp(p, "  uid:", 6)) || (len >= 8 && !strncmp(p, "  rrule:", 8));
+            if (!own) { snprintf(line, sizeof line, "%.*s", (int)len, p); append_line(&out->extra, line); }
+            if (!e) break;
+            p = e + 1;
+        }
+    }
+    snprintf(line, sizeof line, "  series: %s", uid);
+    append_line(&out->extra, line);
+    model_format_date(day, ds, sizeof ds);
+    snprintf(line, sizeof line, "  recurrence-id: %s", ds);
+    append_line(&out->extra, line);
+    if (out->until >= 0 && out->day >= 0) out->until += day - out->day;
+    out->day = day;
+    memset(&out->rep, 0, sizeof out->rep);
+    out->rep.interval = 1;
+    out->rep.until = -1;
+    if (series->kind == ITEM_TODO) {
+        out->due = -1;   /* a repeating todo's deadline is each occurrence's own day */
+        if (todo_done_on(series, day)) { out->done_day = day; out->done_min = series->done_min; }
+        else out->done_day = -1;
+    }
+    return true;
+}
+
+int store_add_override(store_t *st, int series_idx, const item_t *ov)
+{
+    char r[16];
+    daynum_t day;
+    if (series_idx < 0 || series_idx >= st->nitems || !item_extra_get(ov, "recurrence-id", r, sizeof r) || !model_parse_date(r, &day)) return -1;
+    item_add_skip(&st->items[series_idx], day);
+    return store_add_item(st, ov);
+}
+
 void store_delete_series(store_t *st, int idx)
 {
     if (idx < 0 || idx >= st->nitems) return;
