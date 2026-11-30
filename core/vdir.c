@@ -32,6 +32,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,8 +117,9 @@ static int write_atomic(const char *path, const char *text)
 {
     char tmp[2200];
     const char *slash = strrchr(path, '/');
-    if (slash) snprintf(tmp, sizeof tmp, "%.*s/.%s.%ld.tmp", (int)(slash - path), path, slash + 1, (long)getpid());
-    else snprintf(tmp, sizeof tmp, ".%s.%ld.tmp", path, (long)getpid());
+    int tl = slash ? snprintf(tmp, sizeof tmp, "%.*s/.%s.%ld.tmp", (int)(slash - path), path, slash + 1, (long)getpid())
+                  : snprintf(tmp, sizeof tmp, ".%s.%ld.tmp", path, (long)getpid());
+    if (tl < 0 || (size_t)tl >= sizeof tmp) { errno = ENAMETOOLONG; return -1; }   /* never a cut-short name */
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return -1;
     size_t len = strlen(text), off = 0;
@@ -271,13 +273,23 @@ static void first_uid(const char *text, char *out, size_t n)
     out[k] = 0;
 }
 
-static void notice(store_t *st, const char *fmt, const char *a, const char *b)
+/* the message for the status line: the pieces joined, each cut to 100 bytes (a long path
+ * keeps its start), the whole to the buffer; a list ending in NULL */
+static void notice(store_t *st, ...)
 {
     if (st->notice[0]) return;   /* the first one is the one to read */
-    char x[120], y[120];         /* long paths: the start and the file name are what matter */
-    snprintf(x, sizeof x, "%s", a);
-    snprintf(y, sizeof y, "%s", b);
-    snprintf(st->notice, sizeof st->notice, fmt, x, y);
+    size_t len = 0, cap = sizeof st->notice;
+    va_list ap;
+    va_start(ap, st);
+    for (const char *s; (s = va_arg(ap, const char *)) != NULL;) {
+        size_t k = strlen(s);
+        if (k > 100) k = 100;
+        if (k > cap - 1 - len) k = cap - 1 - len;
+        memcpy(st->notice + len, s, k);
+        len += k;
+    }
+    va_end(ap);
+    st->notice[len] = 0;
 }
 
 /* read one file into the store and the table (f: its existing entry, reused) */
@@ -314,7 +326,7 @@ static void load_file(store_t *st, vdir_t *vd, const char *coll, const char *nam
     if (u[0]) {
         vfile_t *other = vf_by_uid(vd, u);
         if (other && other != f) {
-            notice(st, "%s holds a UID already read from %s; ignored", name, other->name);
+            notice(st, name, " holds a UID already read from ", other->name, "; ignored", (char *)NULL);
             free(text);
             return;
         }
@@ -477,7 +489,7 @@ static void conflict(store_t *st, vfile_t *f, const char *ours)
     strftime(ts, sizeof ts, "%Y%m%d-%H%M%S", &tm);
     snprintf(p, sizeof p, "%s/%s-%s", dir, ts, f->name);
     write_atomic(p, ours);
-    notice(st, "%s changed on disk meanwhile: kept that, yours is in %s", f->name, p);
+    notice(st, f->name, " changed on disk meanwhile: kept that, yours is in ", p, (char *)NULL);
 }
 
 static int be_save(store_t *st)
@@ -556,7 +568,7 @@ static int be_save(store_t *st)
         fsig_t cur = sig_of(path);
         if (!cur.exists) { vf_drop(vd, f); continue; }
         if (sig_eq(cur, f->sig)) { if (unlink(path) == 0 || errno == ENOENT) vf_drop(vd, f); else { rc = -1; saved_errno = errno; } continue; }
-        notice(st, "%s changed on disk after you deleted it here: kept it%s", f->name, "");
+        notice(st, f->name, " changed on disk after you deleted it here: kept it", (char *)NULL);
         reload = realloc(reload, (size_t)(nreload + 1) * sizeof *reload);
         if (reload) reload[nreload++] = xstrdup(f->uid);
     }

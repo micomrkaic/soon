@@ -1,7 +1,7 @@
 VERSION  = 0.1.0
 CC      ?= cc
 CFLAGS  ?= -std=c17 -O2 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
-CFLAGS  += -DSOON_VERSION=\"$(VERSION)\" -DSOON_PREFIX=\"$(PREFIX)\"
+CFLAGS  += -DSOON_VERSION=\"$(VERSION)\" -DSOON_PREFIX=\"$(PREFIX)\" $(EXTRA_CFLAGS)
 
 # install layout: PREFIX=/usr/local for a system install; DESTDIR for packaging
 PREFIX  ?= $(HOME)/.local

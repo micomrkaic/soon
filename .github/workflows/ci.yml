@@ -18,6 +18,20 @@ jobs:
       - name: UI checks (sanitizer build)
         run: sudo apt-get update && sudo apt-get install -y python3-pyte && make check-ui
 
+  # every compiler the program is likely to meet, warnings as errors
+  warnings:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc-12, gcc-13, gcc-14, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: install ${{ matrix.cc }}
+        run: command -v ${{ matrix.cc }} || (sudo apt-get update && sudo apt-get install -y ${{ matrix.cc }})
+      - name: build and tests with -Werror
+        run: make CC=${{ matrix.cc }} EXTRA_CFLAGS=-Werror all test
+
   macos:
     runs-on: macos-latest
     steps:
