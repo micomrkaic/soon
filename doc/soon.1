@@ -322,10 +322,19 @@ range sets it.
 A date, in any form
 .B g
 understands; the longest match wins and only the first date counts.
+Capture looks ahead: a date given without its year, month or week that
+has already passed is the next one
+.RB ( fri
+on a Saturday is next Friday,
+.B "sep 14"
+in October is next year's), while dates said in full or relative to today
+.RB ( 2026\-09\-14 ", " "last fri" ", " yesterday ", " \-3d )
+stay as written.
 .TP
 .BI due: DATE
-A todo deadline, as one compact token
-.RB ( due:5.11 ", " due:eom ", " due:fri ).
+A todo deadline:
+.BR due:fri ", " "due:dec 10" ", " "due:10 dec 2027" ", " due:eom .
+A third word counts only as a year.
 .TP
 .BI # tag
 A tag; any number of them.
