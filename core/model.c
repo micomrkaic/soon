@@ -875,17 +875,24 @@ void store_parse(store_t *st, const char *text)
 {
     item_t cur;
     bool have = false;
-    char line[4096];
+    size_t cap = 4096;
+    char *line = malloc(cap);
     const char *p = text;
-    while (*p) {
+    while (line && *p) {
         const char *nl = strchr(p, '\n');
         size_t n = nl ? (size_t)(nl - p) : strlen(p);
-        if (n >= sizeof line) n = sizeof line - 1;
+        if (n + 1 > cap) {   /* lines of any length: a long note must not be cut */
+            char *q = realloc(line, n + 1);
+            if (!q) break;
+            line = q;
+            cap = n + 1;
+        }
         memcpy(line, p, n);
         line[n] = 0;
         parse_line(st, line, &cur, &have);
-        p += nl ? (size_t)(nl - p) + 1 : n;
+        p += nl ? n + 1 : n;
     }
+    free(line);
     if (have) { store_add_item(st, &cur); item_free(&cur); }
     st->dirty = false;
 }
@@ -912,13 +919,18 @@ static void sb_put(sbuf_t *b, const char *s, size_t n)
 static void sb_printf(sbuf_t *b, const char *fmt, ...)
 {
     char tmp[4200];
-    va_list ap;
+    va_list ap, again;
     va_start(ap, fmt);
+    va_copy(again, ap);
     int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
     va_end(ap);
-    if (n < 0) return;
-    if ((size_t)n >= sizeof tmp) n = (int)sizeof tmp - 1;
-    sb_put(b, tmp, (size_t)n);
+    if (n < 0) { va_end(again); return; }
+    if ((size_t)n < sizeof tmp) sb_put(b, tmp, (size_t)n);
+    else {   /* a long note or kept property: whole, never cut */
+        char *big = malloc((size_t)n + 1);
+        if (big) { vsnprintf(big, (size_t)n + 1, fmt, again); sb_put(b, big, (size_t)n); free(big); }
+    }
+    va_end(again);
 }
 
 static int cmp_item(const void *a, const void *b)

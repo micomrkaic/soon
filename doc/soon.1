@@ -133,9 +133,14 @@ file or a calendar directory: for reading, grep and backups.
 .BI "migrate " [ DIR ]
 Turn the agenda file into a calendar directory, by default
 .I calendars
-next to it, which
+next to it, and
+.I contacts.soon
+into a contacts directory
+.IR contacts ,
+which
 .B soon
-then opens by default. The agenda file is left as it was.
+then opens by default. The files are left as they were; a part already
+migrated is skipped.
 .TP
 .B remind
 Show the alarms that came due since the last run as desktop notifications,
@@ -556,6 +561,13 @@ The calendar directory, once
 .B soon migrate
 made it; used instead of
 .I agenda.soon
+when it exists.
+.TP
+.I ~/.local/share/soon/contacts/
+The contacts directory, one vCard per person, once
+.B soon migrate
+made it; used instead of
+.I contacts.soon
 when it exists.
 .TP
 .I ~/.local/share/soon/contacts.soon

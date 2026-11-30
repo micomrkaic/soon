@@ -31,11 +31,25 @@ typedef struct {
     char *name, *phone, *email, *place, *tags, *note, *extra;
 } contact_t;
 
-typedef struct {
+struct contacts;
+
+/* where the contacts live when not in one contacts.soon file (core/cdir.c: a
+ * directory of .vcf files); set by the program */
+typedef struct contacts_backend {
+    int  (*load)(struct contacts *cs);
+    int  (*save)(struct contacts *cs);
+    int  (*refresh)(struct contacts *cs);   /* reload what changed on disk; number of changes */
+    void (*release)(struct contacts *cs);
+} contacts_backend_t;
+
+typedef struct contacts {
     contact_t *c;
     int n, cap;
     char *path;
     bool dirty;
+    const contacts_backend_t *be;   /* NULL: the single contacts.soon file */
+    void *be_state;
+    char notice[256];               /* conflicts, for the status line */
 } contacts_t;
 
 void contacts_init(contacts_t *cs, const char *path);
@@ -51,8 +65,15 @@ void contact_set(char **field, const char *value);
 /* exact (case-insensitive) match, else unique prefix; NULL otherwise */
 const contact_t *contacts_find(const contacts_t *cs, const char *name);
 
-/* vCard 3.0 */
+/* the contact's vCard UID: a kept foreign `uid:`, else "soon-" + id */
+void contact_uid(const contact_t *c, char *out, size_t n);
+
+/* vCard 3.0, lossless: see contacts.c */
 char *vcf_export(const contacts_t *cs);
+char *vcf_export_one(const contact_t *c);
 int   vcf_import(contacts_t *cs, const char *text);          /* returns contacts added or updated */
+/* VCF_EXACT: always add, never match an existing contact (one card file is its own truth) */
+enum { VCF_EXACT = 1 };
+int   vcf_import_ex(contacts_t *cs, const char *text, int flags);
 
 #endif

@@ -1,7 +1,8 @@
 # One agenda everywhere: soon, a CalDAV server and the iPhone
 
 This sets up one agenda shared by every computer that runs soon and by an
-iPhone's own Calendar and Reminders apps:
+iPhone's own Calendar and Reminders apps, and optionally soon's contacts
+with the iPhone's Contacts app (section 5):
 
     iPhone Calendar + Reminders ──┐
                                   │  (Tailscale, HTTPS)
@@ -271,6 +272,91 @@ high/medium/low. Tags are kept but not shown on the iPhone.
   systemctl --user enable --now vdirsyncer.timer
   ```
 
+## 5. Contacts (optional)
+
+The same server can hold soon's contacts as an address book, which the
+iPhone's Contacts app uses as an account of its own. Every number,
+address, birthday, photo and label the phone stores is kept: soon edits
+only the name, first phone and email, tags, place and note, and writes a
+card back only when you change that contact in soon.
+
+**On the server**, in Radicale's web page, create a second collection:
+title `soon contacts`, type **addressbook**. Copy its ID like the
+calendar's: it is `ADDRESSBOOK-ID` below.
+
+**On the first computer**, turn `contacts.soon` into a directory. This
+also works if you migrated the agenda earlier: that part is skipped.
+
+```bash
+soon migrate
+```
+
+Add a second pair to `~/.config/vdirsyncer/config`:
+
+```ini
+[pair soon_contacts]
+a = "soon_contacts_local"
+b = "soon_contacts_server"
+collections = [["contacts", "contacts", "ADDRESSBOOK-ID"]]
+conflict_resolution = "b wins"
+
+[storage soon_contacts_local]
+type = "filesystem"
+path = "~/.local/share/soon/contacts/"
+fileext = ".vcf"
+
+[storage soon_contacts_server]
+type = "carddav"
+url = "https://HOST.TAILNET.ts.net/"
+username = "you"
+password.fetch = ["command", "cat", "/home/you/.config/vdirsyncer/radicale.pass"]
+```
+
+```bash
+vdirsyncer discover soon_contacts
+```
+
+```bash
+vdirsyncer sync
+```
+
+`sync: vdirsyncer sync` in soon's config already covers both pairs.
+
+**On the other computers**, add the same pair, make the empty directory,
+and pull (again: no `soon migrate` there):
+
+```bash
+mkdir -p ~/.local/share/soon/contacts/contacts
+```
+
+```bash
+vdirsyncer discover soon_contacts && vdirsyncer sync
+```
+
+**On the iPhone**: **Settings → Apps → Contacts → Contacts Accounts →
+Add Account → Other → Add CardDAV Account** (iOS 17 and earlier:
+**Settings → Contacts → Accounts**), with the same server, user name and
+password. Then **Settings → Apps → Contacts → Default Account → soon**, so
+new contacts go there.
+
+The contacts already on the phone stay in their account (usually iCloud)
+until you move them. To bring them over: on iCloud.com, select all in
+Contacts and export a vCard, then import it into soon and sync. Each card
+comes with everything on it.
+
+```bash
+soon import vcf ~/Downloads/vCards.vcf
+```
+
+```bash
+soon sync
+```
+
+Once the soon account shows them all on the phone, you can turn off
+iCloud Contacts on the phone, or keep both; iOS usually links a person
+who is in both accounts and shows them once, but check a few before you
+switch iCloud off.
+
 ## When something goes wrong
 
 - **`sync failed`.** Run `soon sync` to see the whole output.
@@ -284,7 +370,7 @@ high/medium/low. Tags are kept but not shown on the iPhone.
   config, and run `vdirsyncer discover soon && vdirsyncer sync`.
 - **"changed on disk meanwhile"** in soon: an item you edited had just
   been changed by a sync. The other version won, and yours is in
-  `~/.local/share/soon/calendars.conflicts/`. Copy back what you need
-  with `E`.
+  `~/.local/share/soon/calendars.conflicts/` (contacts:
+  `contacts.conflicts/`). Copy back what you need with `E`.
 - **The iPhone shows nothing new.** Open the Tailscale app and check it
   is connected. Pull down in Calendar's calendar list to refresh.

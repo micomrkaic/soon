@@ -35,6 +35,8 @@
 #include "core/model.h"
 #include "core/tz.h"
 #include "core/vdir.h"
+#include "core/cdir.h"
+#include "core/fsutil.h"
 #include "ui/app.h"
 #include "ui/keys.h"
 #include <sys/stat.h>
@@ -130,9 +132,38 @@ static int remind_cli(store_t *st, const config_t *conf, const char *statedir)
 }
 
 /* soon migrate [DIR]: the agenda file becomes a calendar directory */
-static int migrate(store_t *st, int argc, char **argv)
+/* contacts.soon becomes contacts/ (one .vcf per contact) next to it; nothing when already done */
+static int migrate_contacts(contacts_t *cs)
 {
-    if (st->be) { fprintf(stderr, "soon migrate: %s is already a calendar directory\n", st->path); return 2; }
+    if (cs->be) return 0;
+    char dir[1100];
+    const char *slash = strrchr(cs->path, '/');
+    if (slash) snprintf(dir, sizeof dir, "%.*s/contacts", (int)(slash - cs->path), cs->path);
+    else snprintf(dir, sizeof dir, "contacts");
+    if (fs_is_dir(dir)) { printf("contacts: %s already exists; left as it is.\n", dir); return 0; }
+    char from[1024];
+    snprintf(from, sizeof from, "%s", cs->path);
+    contact_set(&cs->path, dir);
+    cdir_attach(cs);
+    if (contacts_save(cs) != 0) { perror(dir); return 1; }
+    /* the address book directory exists even when empty, for vdirsyncer to pair with */
+    char book[1200];
+    snprintf(book, sizeof book, "%s/%s", dir, cdir_default_book(cs));
+    fs_mkdir_p(book);
+    printf("%d contacts%s%s are now in %s/, one .vcf file each.\n", cs->n, cs->n ? " from " : "", cs->n ? from : "", book);
+    if (cs->n) printf("%s is left as it was; delete it once you are happy.\n", from);
+    if (getenv("SOON_CONTACTS") && *getenv("SOON_CONTACTS")) printf("$SOON_CONTACTS still names %s: point it at %s.\n", from, dir);
+    return 0;
+}
+
+/* soon migrate [DIR]: the agenda file becomes a calendar directory, contacts.soon a contacts
+ * directory. Either part already done is skipped, so it also finishes an earlier migration. */
+static int migrate(store_t *st, contacts_t *cs, int argc, char **argv)
+{
+    if (st->be) {
+        printf("agenda: %s is already a calendar directory.\n", st->path);
+        return migrate_contacts(cs);
+    }
     char dir[1024];
     if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]);
     else {
@@ -146,14 +177,15 @@ static int migrate(store_t *st, int argc, char **argv)
     store_set_str(&st->path, dir);
     vdir_attach(st);
     if (store_save(st) != 0) { perror(dir); return 1; }
+    const char *coll = vdir_default_collection(st);
     printf("%d items from %s are now in %s/%s/, one .ics file each,\n"
-           "places and the location timeline in %s/soon.meta.\n"
+           "places and the location timeline in %s/%s/soon-meta.ics.\n"
            "%s is left as it was; delete it once you are happy.\n",
-           st->nitems, from, dir, vdir_default_collection(st), dir, from);
+           st->nitems, from, dir, coll, dir, coll, from);
     if (getenv("SOON_FILE") && *getenv("SOON_FILE")) printf("$SOON_FILE still names %s: point it at %s.\n", from, dir);
     else if (argc > 1) printf("open it with soon -f %s, or set SOON_FILE.\n", dir);
     else printf("soon opens it from now on.\n");
-    return 0;
+    return migrate_contacts(cs);
 }
 
 /* IANA zone of the machine: $TZ, else the /etc/localtime symlink */
@@ -175,13 +207,17 @@ static const char *system_zone(char *buf, size_t n)
 }
 
 /* contacts.soon next to the agenda file unless overridden */
+/* $SOON_CONTACTS; else next to the agenda: the contacts directory once soon migrate made it,
+ * else contacts.soon */
 static void contacts_path(const char *agenda, char *out, size_t n)
 {
     const char *env = getenv("SOON_CONTACTS");
     if (env && *env) { snprintf(out, n, "%s", env); return; }
     const char *slash = strrchr(agenda, '/');
-    if (slash) snprintf(out, n, "%.*s/contacts.soon", (int)(slash - agenda), agenda);
-    else snprintf(out, n, "contacts.soon");
+    int k = slash ? (int)(slash - agenda) : 0;
+    if (slash) snprintf(out, n, "%.*s/contacts", k, agenda); else snprintf(out, n, "contacts");
+    if (fs_is_dir(out)) return;
+    if (slash) snprintf(out, n, "%.*s/contacts.soon", k, agenda); else snprintf(out, n, "contacts.soon");
 }
 
 static char *read_file(const char *path)
@@ -285,14 +321,16 @@ static void usage(void)
         "  -p        print what is coming up instead of opening the interface\n"
         "            (automatic when stdout is not a terminal, e.g. soon | head)\n"
         "  -d DAYS   how far ahead -p looks (default 7)\n"
-        "  -c FILE   contacts file (default contacts.soon next to the agenda, or $SOON_CONTACTS)\n"
+        "  -c FILE   contacts file or directory (default $SOON_CONTACTS, else contacts/ next to the\n"
+        "            agenda if it exists, else contacts.soon)\n"
         "  -C FILE   config file (default ~/.config/soon/config, or $SOON_CONFIG)\n"
         "  DATE      open at a date: 2026-09-14, 14.9., sep 14, +3w, next mon, w38 ...\n"
         "  keys      ? inside the app\n"
         "\n"
         "  soon export org|ics|vcf [FILE]   write org-mode, iCalendar or vCard (default stdout)\n"
         "  soon export soon [FILE]          the whole agenda as one agenda.soon text file\n"
-        "  soon migrate [DIR]               turn the agenda file into a calendar directory\n"
+        "  soon migrate [DIR]               turn the agenda file into a calendar directory and\n"
+        "                                   contacts.soon into a contacts directory\n"
         "  soon sync                        run the config's sync command now (see SYNC.md)\n"
         "  soon remind                      notify the alarms due since the last run (for a timer)\n"
         "                                   (default: calendars/ next to it), for CalDAV sync\n"
@@ -507,6 +545,7 @@ int main(int argc, char **argv)
     if (!cpath[0]) contacts_path(path, cpath, sizeof cpath);
     contacts_t cs;
     contacts_init(&cs, cpath);
+    if (fs_is_dir(cpath)) cdir_attach(&cs);
     if (contacts_load(&cs) < 0) { perror(cpath); return 1; }
 
     char synclog[1024];
@@ -530,7 +569,7 @@ int main(int argc, char **argv)
         return rc;
     }
     if (optind < argc && !strcmp(argv[optind], "migrate")) {
-        rc = migrate(&st, argc - optind, argv + optind);
+        rc = migrate(&st, &cs, argc - optind, argv + optind);
         contacts_free(&cs);
         store_free(&st);
         return rc;

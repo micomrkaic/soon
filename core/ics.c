@@ -715,6 +715,23 @@ typedef struct {
     sbuf_t block;
 } alarm_in_t;
 
+/* the lines of a captured alarm, kept as they were */
+static void keep_block(item_t *it, const char *block)
+{
+    for (const char *q = block; q && *q;) {
+        const char *e = strchr(q, '\n');
+        size_t len = e ? (size_t)(e - q) : strlen(q);
+        char *l = malloc(len + 1);
+        if (!l) return;
+        memcpy(l, q, len);
+        l[len] = 0;
+        keep_line(it, l);
+        free(l);
+        if (!e) break;
+        q = e + 1;
+    }
+}
+
 static bool alarm_take(store_t *st, item_t *it, const alarm_in_t *al, const char *ez)
 {
     bool timed = it->kind == ITEM_EVENT && it->start >= 0;
@@ -795,7 +812,10 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
     memset(rep, 0, sizeof *rep);
     char *flat = unfold(text);
     const char *p = flat;
-    char line[8192], raw[8192];
+    /* a line can be anything up to the longest in the input (an attachment, a long description) */
+    size_t LN = longest_line(flat) + 1;
+    char *line = malloc(LN), *raw = malloc(LN);
+    if (!line || !raw) { free(line); free(raw); free(flat); return 0; }
     item_t it;
     bool in = false;
     int depth = 0;                 /* inside a sub-component (VALARM...) of the item */
@@ -810,7 +830,7 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
     pending_t *pend = NULL;
     int npend = 0;
 
-    while (next_line(&p, line, sizeof line)) {
+    while (next_line(&p, line, LN)) {
         if (!in && (str_ieq(line, "BEGIN:VEVENT") || str_ieq(line, "BEGIN:VTODO"))) {
             item_blank(&it, str_ieq(line, "BEGIN:VEVENT") ? ITEM_EVENT : ITEM_TODO);
             in = true;
@@ -883,17 +903,8 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
                 if (sscanf(donespec, "%15s %d:%d", d, &hh, &mm) >= 1 && model_parse_date(d, &it.done_day)) it.done_min = hh * 60 + mm;
             }
             if (al.have) {
-                if (!alarm_take(st, &it, &al, it.kind == ITEM_EVENT ? ez : NULL)) {
-                    /* not one soon can express: kept as it was */
-                    for (const char *q = al.block.s; q && *q;) {
-                        const char *e = strchr(q, '\n');
-                        char l[1024];
-                        snprintf(l, sizeof l, "%.*s", (int)(e ? e - q : (long)strlen(q)), q);
-                        keep_line(&it, l);
-                        if (!e) break;
-                        q = e + 1;
-                    }
-                }
+                if (!alarm_take(st, &it, &al, it.kind == ITEM_EVENT ? ez : NULL))
+                    keep_block(&it, al.block.s);   /* not one soon can express: kept as it was */
                 free(al.block.s);
                 memset(&al, 0, sizeof al);
             }
@@ -932,7 +943,7 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
             put_item(st, idx, &it, rep);
             continue;
         }
-        snprintf(raw, sizeof raw, "%s", line);
+        memcpy(raw, line, strlen(line) + 1);
         /* the first alarm is read; it is kept as lines only if it cannot be said as alarm: */
         if (in_alarm) {
             if (depth == 1 && str_ieq(line, "END:VALARM")) {
@@ -941,14 +952,7 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
                 sb_printf(&al.block, "%s\n", raw);
                 al.have = alarm_ok && alarm_kind_ok;
                 if (!al.have) {   /* flush it as kept lines right away */
-                    for (const char *q = al.block.s; q && *q;) {
-                        const char *e = strchr(q, '\n');
-                        char l[1024];
-                        snprintf(l, sizeof l, "%.*s", (int)(e ? e - q : (long)strlen(q)), q);
-                        keep_line(&it, l);
-                        if (!e) break;
-                        q = e + 1;
-                    }
+                    keep_block(&it, al.block.s);
                     free(al.block.s);
                     memset(&al, 0, sizeof al);
                 }
@@ -1016,6 +1020,8 @@ int ics_import_ex(store_t *st, const char *text, import_report_t *rep, int flags
     }
     if (in) item_free_strings(&it);
     free(al.block.s);
+    free(line);
+    free(raw);
 
     for (int i = 0; i < npend; i++) {
         item_t *o = &pend[i].it;
@@ -1064,10 +1070,11 @@ char *ics_journal_text(const char *ics)
 {
     char *flat = unfold(ics);
     const char *p = flat;
-    char line[65536];
+    size_t LN = longest_line(flat) + 1;
+    char *line = malloc(LN);
     bool in = false;
     char *out = NULL;
-    while (!out && next_line(&p, line, sizeof line)) {
+    while (line && !out && next_line(&p, line, LN)) {
         if (str_ieq(line, "BEGIN:VJOURNAL")) { in = true; continue; }
         if (str_ieq(line, "END:VJOURNAL")) in = false;
         if (in && str_iprefix("DESCRIPTION", line)) {
@@ -1077,6 +1084,7 @@ char *ics_journal_text(const char *ics)
             out = xstrdup(colon + 1);
         }
     }
+    free(line);
     free(flat);
     return out;
 }

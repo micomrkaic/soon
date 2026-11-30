@@ -21,6 +21,7 @@
 #include "check.h"
 #include "../core/codecs.h"
 #include "../core/contacts.h"
+#include "../core/text.h"
 #include <stdio.h>
 
 static char *slurp(const char *path)
@@ -527,6 +528,128 @@ int main(void)
         CHECK(c && !strcmp(c->phone, "+386 1 999") && strstr(c->note, "Physicist, Ljubljana. Long note that will surely get folded by a phone at seventy five octets"));
         free(txt); free(vcf);
         contacts_free(&cs); contacts_free(&cs2);
+    }
+
+    /* ---- an iPhone card: everything soon does not use comes back as it was ---- */
+    {
+        sbuf_t photo = { 0, 0, 0 };
+        for (int k = 0; k < 12000; k++) sb_put(&photo, &"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[k % 64], 1);
+        char *ph = sb_take(&photo);
+        sbuf_t card = { 0, 0, 0 };
+        sb_puts(&card, "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Apple Inc.//iPhone OS 19.1//EN\r\n"
+                       "N:Podnar;Simon;Jože;Dr.;\r\nFN:Dr. Simon Podnar\r\nORG:UKC Ljubljana;Neurology\r\n"
+                       "item1.EMAIL;type=INTERNET;type=pref:simon@example.si\r\nitem1.X-ABLabel:_$!<Other>!$_\r\n"
+                       "EMAIL;type=INTERNET;type=WORK:s.podnar@kclj.si\r\n"
+                       "TEL;type=CELL;type=VOICE;type=pref:+386 41 123 456\r\nTEL;type=WORK;type=VOICE:+386 1 522 1500\r\n"
+                       "item2.ADR;type=HOME;type=pref:;;Cankarjeva 5;Ljubljana;;1000;Slovenia\r\nitem2.X-ABADR:si\r\n"
+                       "BDAY;value=date:1971-04-12\r\nX-SOCIALPROFILE;type=linkedin:http://www.linkedin.com/in/sp\r\n"
+                       "NOTE:Dentist referral\\, call mornings.\r\nPHOTO;ENCODING=b;TYPE=JPEG:");
+        /* folded the way phones fold: 74 octets and a space */
+        for (size_t k = 0; k < strlen(ph); k += 74) { if (k) sb_puts(&card, "\r\n "); sb_put(&card, ph + k, strlen(ph) - k < 74 ? strlen(ph) - k : 74); }
+        sb_puts(&card, "\r\nUID:6F3A1E2C-1111-4C5B-9A61-2D8E4F7A1B3C\r\nEND:VCARD\r\n");
+        char *in = sb_take(&card);
+        contacts_t cs;
+        contacts_init(&cs, "/nonexistent/ios.soon");
+        CHECK_EQ(vcf_import(&cs, in), 1);
+        contact_t *c = &cs.c[0];
+        CHECK(!strcmp(c->name, "Dr. Simon Podnar"));
+        CHECK(!strcmp(c->phone, "+386 41 123 456") && !strcmp(c->email, "simon@example.si"));
+        CHECK(c->place && !strcmp(c->place, "Ljubljana"));
+        CHECK(c->note && !strcmp(c->note, "Dentist referral, call mornings."));
+        char *out = vcf_export(&cs);
+        /* what soon took goes back the way it was written */
+        CHECK(strstr(out, "PRODID:-//Apple Inc.//iPhone OS 19.1//EN\r\n") && !strstr(out, "PRODID:-//soon"));
+        CHECK(strstr(out, "N:Podnar;Simon;Jože;Dr.;\r\n") != NULL);
+        CHECK(strstr(out, "item1.EMAIL;type=INTERNET;type=pref:simon@example.si\r\n") != NULL);
+        CHECK(strstr(out, "TEL;type=CELL;type=VOICE;type=pref:+386 41 123 456\r\n") != NULL);
+        CHECK(strstr(out, "UID:6F3A1E2C-1111-4C5B-9A61-2D8E4F7A1B3C\r\n") != NULL);
+        /* everything else verbatim */
+        const char *kept[] = { "ORG:UKC Ljubljana;Neurology\r\n", "item1.X-ABLabel:_$!<Other>!$_\r\n", "EMAIL;type=INTERNET;type=WORK:s.podnar@kclj.si\r\n",
+                               "TEL;type=WORK;type=VOICE:+386 1 522 1500\r\n", "item2.ADR;type=HOME;type=pref:;;Cankarjeva 5;Ljubljana;;1000;Slovenia\r\n",
+                               "item2.X-ABADR:si\r\n", "BDAY;value=date:1971-04-12\r\n", "X-SOCIALPROFILE;type=linkedin:http://www.linkedin.com/in/sp\r\n" };
+        for (size_t k = 0; k < sizeof kept / sizeof kept[0]; k++) { if (!strstr(out, kept[k])) printf("  lost: %s", kept[k]); CHECK(strstr(out, kept[k]) != NULL); }
+        CHECK(!strstr(out, "X-SOON-PLACE") && !strstr(out, "ADR;TYPE=HOME:;;;"));   /* the place is the address's city */
+        /* the photo, unfolded, is the same bytes */
+        contacts_t cs2;
+        contacts_init(&cs2, "/nonexistent/ios2.soon");
+        vcf_import(&cs2, out);
+        char *out2 = vcf_export(&cs2);
+        CHECK(!strcmp(out, out2));                                 /* stable */
+        CHECK(cs2.c[0].extra && strstr(cs2.c[0].extra, ph) != NULL);
+        /* and through contacts.soon, long line and all */
+        char *txt = contacts_serialize(&cs2);
+        contacts_t cs3;
+        contacts_init(&cs3, "/nonexistent/ios3.soon");
+        contacts_parse(&cs3, txt);
+        char *out3 = vcf_export(&cs3);
+        CHECK(!strcmp(out, out3));
+        /* an edit changes what it touches */
+        contact_set(&cs3.c[0].phone, "+386 40 000 000");
+        contact_set(&cs3.c[0].place, "Kranj");
+        char *out4 = vcf_export(&cs3);
+        CHECK(strstr(out4, "TEL;type=CELL;type=VOICE;type=pref:+386 40 000 000\r\n") && strstr(out4, "TEL;type=WORK;type=VOICE:+386 1 522 1500\r\n"));
+        CHECK(strstr(out4, "X-SOON-PLACE:Kranj\r\n") && strstr(out4, "item2.ADR;type=HOME;type=pref:;;Cankarjeva 5;Ljubljana;;1000;Slovenia\r\n"));
+        CHECK(strstr(out4, "N:Podnar;Simon;Jože;Dr.;\r\n") != NULL);       /* name unchanged: N as it was */
+        contact_set(&cs3.c[0].name, "Simon Podnar");
+        char *out5 = vcf_export(&cs3);
+        CHECK(strstr(out5, "FN:Simon Podnar\r\nN:Podnar;Simon;;;\r\n") != NULL);
+        contacts_t cs4;
+        contacts_init(&cs4, "/nonexistent/ios4.soon");
+        vcf_import(&cs4, out4);
+        CHECK(!strcmp(cs4.c[0].place, "Kranj"));                    /* X-SOON-PLACE wins over the address */
+        /* no line is longer than 75 octets */
+        int longest = 0, cur = 0;
+        for (const char *q = out; *q; q++) { if (*q == '\n') { if (cur > longest) longest = cur; cur = 0; } else if (*q != '\r') cur++; }
+        CHECK(longest <= 75);
+        free(ph); free(in); free(out); free(out2); free(txt); free(out3); free(out4); free(out5);
+        contacts_free(&cs); contacts_free(&cs2); contacts_free(&cs3); contacts_free(&cs4);
+    }
+
+    /* ---- importing over contacts: the same card replaces, the same name only fills in ---- */
+    {
+        contacts_t cs;
+        contacts_init(&cs, "/nonexistent/m.soon");
+        vcf_import(&cs, "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Novak\r\nTEL:+1\r\nBDAY:1980-01-01\r\nUID:ana@x\r\nEND:VCARD\r\n");
+        /* a bare card with the same name: phone updated, birthday kept */
+        vcf_import(&cs, "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Novak\r\nTEL:+2\r\nEND:VCARD\r\n");
+        CHECK(cs.n == 1 && !strcmp(cs.c[0].phone, "+2") && strstr(cs.c[0].extra, "BDAY:1980-01-01"));
+        /* the same UID, newer: it is the card now */
+        vcf_import(&cs, "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Novak-Kos\r\nTEL:+3\r\nUID:ana@x\r\nEND:VCARD\r\n");
+        CHECK(cs.n == 1 && !strcmp(cs.c[0].name, "Ana Novak-Kos") && !strcmp(cs.c[0].phone, "+3") && !strstr(cs.c[0].extra, "BDAY"));
+        contacts_free(&cs);
+    }
+
+    /* ---- long lines are never cut: a 20 KB description through ics, the store file and org ---- */
+    {
+        sbuf_t d = { 0, 0, 0 };
+        for (int k = 0; k < 20000; k++) sb_put(&d, &"abcdefghij"[k % 10], 1);
+        char *desc = sb_take(&d);
+        sbuf_t ic = { 0, 0, 0 };
+        sb_puts(&ic, "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:long@x\r\nDTSTART;VALUE=DATE:20261215\r\nSUMMARY:Long\r\nDESCRIPTION:");
+        for (size_t k = 0; k < strlen(desc); k += 74) { if (k) sb_puts(&ic, "\r\n "); sb_put(&ic, desc + k, strlen(desc) - k < 74 ? strlen(desc) - k : 74); }
+        sb_puts(&ic, "\r\nATTACH;VALUE=BINARY;ENCODING=BASE64:");
+        for (size_t k = 0; k < strlen(desc); k += 74) { if (k) sb_puts(&ic, "\r\n "); sb_put(&ic, desc + k, strlen(desc) - k < 74 ? strlen(desc) - k : 74); }
+        sb_puts(&ic, "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        char *ics = sb_take(&ic);
+        store_t st;
+        store_init(&st, "/nonexistent/long.soon");
+        import_report_t rep;
+        ics_import(&st, ics, &rep);
+        CHECK_EQ(st.nitems, 1);
+        CHECK(st.nitems == 1 && st.items[0].note && strlen(st.items[0].note) == 20000);
+        CHECK(st.nitems == 1 && st.items[0].extra && strstr(st.items[0].extra, desc) != NULL);   /* the attachment, kept whole */
+        char *txt = store_serialize(&st);
+        store_t st2;
+        store_init(&st2, "/nonexistent/long2.soon");
+        store_parse(&st2, txt);
+        CHECK(st2.nitems == 1 && st2.items[0].note && strlen(st2.items[0].note) == 20000 && st2.items[0].extra && strstr(st2.items[0].extra, desc));
+        char *org = org_export(&st2);
+        store_t st3;
+        store_init(&st3, "/nonexistent/long3.soon");
+        org_import(&st3, org, &rep);
+        CHECK(st3.nitems == 1 && st3.items[0].note && strstr(st3.items[0].note, desc) != NULL);
+        free(desc); free(ics); free(txt); free(org);
+        store_free(&st); store_free(&st2); store_free(&st3);
     }
 
     CHECK_DONE("codecs");
