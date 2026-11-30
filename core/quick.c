@@ -107,6 +107,8 @@ static const char *freq_word(const char *w)
     return NULL;
 }
 
+static int date_words(const char *first, tok_t *t, int n, int i, daynum_t today, daynum_t *out);
+
 /* rewrite the tokens after "every" into repeat_parse grammar:
  *   mon wed            -> weekly mon wed
  *   weekdays           -> weekly mon tue wed thu fri
@@ -133,11 +135,12 @@ static bool rewrite_repeat(tok_t *t, int from, int n, daynum_t today, repeat_t *
         if (ieq(t[i].text, "until")) {
             if (i + 1 >= n) { add_msg(msg, msglen, "'until' needs a date"); return false; }
             daynum_t d;
-            char err[64], iso[16];
-            if (datejump_parse(t[i + 1].text, today, &d, err, sizeof err) != 0) { add_msg(msg, msglen, "cannot read the 'until' date"); return false; }
+            char iso[16];
+            int more = date_words(t[i + 1].text, t, n, i + 2, today, &d);
+            if (more < 0) { add_msg(msg, msglen, "cannot read the 'until' date"); return false; }
             model_format_date(d, iso, sizeof iso);
             EMIT("until"); EMIT(iso);
-            i++;
+            i += 1 + more;
         } else EMIT(t[i].text);
     }
 #undef EMIT
@@ -178,7 +181,30 @@ static bool try_date_window(tok_t *t, int n, int i, int w, daynum_t today, daynu
     }
     if (!nonnum) return false;              /* "Chapter 14" stays a title */
     char err[64];
-    return datejump_parse(buf, today, out, err, sizeof err) == 0;
+    return datejump_parse_ahead(buf, today, out, err, sizeof err) == 0;
+}
+
+/* a date that starts with `first` (the text after due: or the word after until) and may
+ * take up to two more unclaimed words from t[i]: "dec 10", "10 dec 2027". Longest first;
+ * a third word must be a year, so "due:dec 10 2" leaves the 2 in the title.
+ * Returns the number of words taken from t (0..2), or -1 when no reading works. */
+static int date_words(const char *first, tok_t *t, int n, int i, daynum_t today, daynum_t *out)
+{
+    for (int w = 2; w >= 0; w--) {
+        if (i + w > n) continue;
+        char buf[128];
+        size_t len = (size_t)snprintf(buf, sizeof buf, "%s", first);
+        bool ok = true;
+        for (int j = i; j < i + w && ok; j++) {
+            if (t[j].claimed || t[j].quoted || strchr("#@&!*+", t[j].text[0]) || strchr(t[j].text, ':')) ok = false;
+            else len += (size_t)snprintf(buf + len, sizeof buf - len, " %s", t[j].text);
+        }
+        if (!ok) continue;
+        if (w == 2 && !(all_digits(t[i + 1].text) && strlen(t[i + 1].text) == 4)) continue;
+        char err[64];
+        if (datejump_parse_ahead(buf, today, out, err, sizeof err) == 0) return w;
+    }
+    return -1;
 }
 
 /* a window whose last token is X-Y: X closes a date with the tokens before it,
@@ -205,8 +231,9 @@ static bool try_date_range(tok_t *t, int n, int i, int w, daynum_t today, daynum
         int dd = atoi(y);
         if (dd >= 1 && dd <= civil_days_in_month(c.y, c.m)) *d2 = civil_to_days(c.y, c.m, dd);
     } else {
+        /* the end of a span looks ahead from its start: fri-mon, dec 28-jan 3 */
         char err[64];
-        if (datejump_parse(y, today, d2, err, sizeof err) != 0) *d2 = -1;
+        if (datejump_parse_ahead(y, *d1, d2, err, sizeof err) != 0) *d2 = -1;
     }
     if (*d2 >= 0 && *d2 < *d1) *d2 = -1;
     return true;
@@ -260,9 +287,9 @@ int quick_parse(const char *line, daynum_t today, item_t *out, char *msg, size_t
             allday = true;
             t[i].claimed = true;
         } else if (!strncmp(s, "due:", 4) || !strncmp(s, "Due:", 4) || !strncmp(s, "DUE:", 4)) {
-            char err[64];
-            if (!s[4] || datejump_parse(s + 4, today, &due, err, sizeof err) != 0) { add_msg(msg, msglen, "cannot read the due: date"); return -1; }
-            t[i].claimed = true;
+            int more = s[4] ? date_words(s + 4, t, n, i + 1, today, &due) : -1;
+            if (more < 0) { add_msg(msg, msglen, "cannot read the due: date"); return -1; }
+            for (int j = i; j <= i + more; j++) t[j].claimed = true;
         } else if (s[0] == '+' && s[1] && !all_digits(s + 1)) {
             int d2;
             if (model_parse_dur(s + 1, &d2)) {       /* +1h30; "+2w" falls through to the dates */
@@ -365,11 +392,12 @@ const char *quick_cheatsheet(void)
     return
         "# one item per line; lines starting with '# ' are ignored\n"
         "#   Dentist cleaning thu 14:30 +45m @Clinic #medical\n"
-        "#   Renew insurance due:5.11 !2 #financial #car\n"
+        "#   Renew insurance due:dec 5 !2 #financial #car\n"
         "#   Standup mon 9:30-9:45 every weekdays\n"
         "#   Pay HOA due:eom every monthly #financial\n"
         "# a time makes an event; otherwise a todo (undated without a date)\n"
         "# dates: thu, tomorrow, 5.11., sep 14, next fri, eom   time: 24h\n"
+        "# a date without its year that has passed is the next one (fri, sep 14)\n"
         "# #tag @place &who !1-5 due:DATE +45m * (all-day) every ... (last)\n"
         "# \"quoted words\" always stay in the title\n";
 }

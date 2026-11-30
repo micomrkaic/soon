@@ -18,6 +18,7 @@
 
 /* test_quick.c — the freeform capture grammar */
 
+#include <stdio.h>
 #include <string.h>
 #include "check.h"
 #include "../core/quick.h"
@@ -61,8 +62,8 @@ static void test_events(void)
     quick_item_free(&it);
 
     /* multi-word date, place and who with quotes */
-    CHECK_EQ(parse("Review sep 14 10:00 @\"Duluth GA\" &\"Simon Podnar\"", &it, msg, sizeof msg), 0);
-    CHECK_EQ(it.day, civil_to_days(2026, 9, 14));
+    CHECK_EQ(parse("Review dec 14 10:00 @\"Duluth GA\" &\"Simon Podnar\"", &it, msg, sizeof msg), 0);
+    CHECK_EQ(it.day, civil_to_days(2026, 12, 14));
     CHECK(!strcmp(it.at, "Duluth GA"));
     CHECK(!strcmp(it.who, "Simon Podnar"));
     CHECK(!strcmp(it.title, "Review"));
@@ -164,8 +165,8 @@ static void test_ambiguity(void)
     quick_item_free(&it);
 
     /* the first date wins; the line keeps only one */
-    CHECK_EQ(parse("Flights sep 14 #family &wife", &it, msg, sizeof msg), 0);
-    CHECK_EQ(it.day, civil_to_days(2026, 9, 14));
+    CHECK_EQ(parse("Flights dec 14 #family &wife", &it, msg, sizeof msg), 0);
+    CHECK_EQ(it.day, civil_to_days(2026, 12, 14));
     CHECK(!strcmp(it.who, "wife"));
     quick_item_free(&it);
 
@@ -188,17 +189,17 @@ static void test_ranges(void)
     item_t it;
     char msg[128];
 
-    CHECK_EQ(parse("Conference sep 14-16 @Vienna", &it, msg, sizeof msg), 0);
+    CHECK_EQ(parse("Conference dec 14-16 @Vienna", &it, msg, sizeof msg), 0);
     CHECK_EQ(it.kind, ITEM_EVENT);
     CHECK_EQ(it.start, -1);
-    CHECK_EQ(it.day, civil_to_days(2026, 9, 14));
-    CHECK_EQ(it.until, civil_to_days(2026, 9, 16));
+    CHECK_EQ(it.day, civil_to_days(2026, 12, 14));
+    CHECK_EQ(it.until, civil_to_days(2026, 12, 16));
     CHECK(!strcmp(it.title, "Conference"));
     quick_item_free(&it);
 
-    CHECK_EQ(parse("Kranj 14.9.-20.9. #family", &it, msg, sizeof msg), 0);
-    CHECK_EQ(it.day, civil_to_days(2026, 9, 14));
-    CHECK_EQ(it.until, civil_to_days(2026, 9, 20));
+    CHECK_EQ(parse("Kranj 14.12.-20.12. #family", &it, msg, sizeof msg), 0);
+    CHECK_EQ(it.day, civil_to_days(2026, 12, 14));
+    CHECK_EQ(it.until, civil_to_days(2026, 12, 20));
     quick_item_free(&it);
 
     CHECK_EQ(parse("Offsite mon-wed", &it, msg, sizeof msg), 0);
@@ -211,10 +212,84 @@ static void test_ranges(void)
     CHECK_EQ(it.day, civil_to_days(2026, 11, 5));
     CHECK_EQ(it.until, -1);
     quick_item_free(&it);
-    CHECK_EQ(parse("Thing sep 16-14", &it, msg, sizeof msg), 0);
-    CHECK_EQ(it.day, civil_to_days(2026, 9, 16));        /* "sep 16" wins, "-14" is warned about */
+    CHECK_EQ(parse("Thing dec 16-14", &it, msg, sizeof msg), 0);
+    CHECK_EQ(it.day, civil_to_days(2026, 12, 16));       /* "dec 16" wins, "-14" is warned about */
     CHECK_EQ(it.until, -1);
     CHECK(msg[0] != 0);
+    quick_item_free(&it);
+}
+
+/* capture means the future: a date without its year, month or week that has passed this
+ * time round is the next one (today is Mon 26 Oct 2026) */
+static void test_ahead(void)
+{
+    item_t it;
+    char msg[128];
+    struct { const char *line; int y, m, d; } cases[] = {
+        { "Gym mon", 2026, 10, 26 },              /* today stays today */
+        { "Gym sun", 2026, 11, 1 },               /* still this week */
+        { "Dentist fri 14:30", 2026, 10, 30 },
+        { "Dentist sat", 2026, 10, 31 },
+        { "Flights sep 14", 2027, 9, 14 },        /* September is over: next year's */
+        { "Flights 14 sep", 2027, 9, 14 },
+        { "Flights 14.9.", 2027, 9, 14 },
+        { "Flights 9/14", 2027, 9, 14 },
+        { "Taxes apr", 2027, 4, 1 },
+        { "Party oct 26", 2026, 10, 26 },         /* today */
+        { "Flights 2026-09-14", 2026, 9, 14 },    /* said in full: as given */
+        { "Flights sep 14 2026", 2026, 9, 14 },
+        { "Report yesterday", 2026, 10, 25 },
+        { "Report last fri", 2026, 10, 23 },
+        { "Report -3d", 2026, 10, 23 },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        CHECK_EQ(parse(cases[i].line, &it, msg, sizeof msg), 0);
+        if (it.day != civil_to_days(cases[i].y, cases[i].m, cases[i].d)) printf("  ahead: %s\n", cases[i].line);
+        CHECK_EQ(it.day, civil_to_days(cases[i].y, cases[i].m, cases[i].d));
+        quick_item_free(&it);
+    }
+
+    /* a span that has passed moves as a whole; one across the new year works */
+    CHECK_EQ(parse("Kranj 14.9.-20.9.", &it, msg, sizeof msg), 0);
+    CHECK(it.day == civil_to_days(2027, 9, 14) && it.until == civil_to_days(2027, 9, 20));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Skiing 28.12.-3.1.", &it, msg, sizeof msg), 0);
+    CHECK(it.kind == ITEM_EVENT && it.day == civil_to_days(2026, 12, 28) && it.until == civil_to_days(2027, 1, 3));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Offsite fri-mon", &it, msg, sizeof msg), 0);
+    CHECK(it.day == civil_to_days(2026, 10, 30) && it.until == civil_to_days(2026, 11, 2));
+    quick_item_free(&it);
+
+    /* due: and until take dates of several words, and look ahead too */
+    CHECK_EQ(parse("Renew passport due:dec 10 !1", &it, msg, sizeof msg), 0);
+    CHECK(!strcmp(it.title, "Renew passport"));
+    CHECK_EQ(it.due, civil_to_days(2026, 12, 10));
+    CHECK_EQ(it.pri, 1);
+    quick_item_free(&it);
+    CHECK_EQ(parse("Pay rent due:10 dec", &it, msg, sizeof msg), 0);
+    CHECK(!strcmp(it.title, "Pay rent") && it.due == civil_to_days(2026, 12, 10));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Tax return due:apr 30 2027 #admin", &it, msg, sizeof msg), 0);
+    CHECK(!strcmp(it.title, "Tax return") && it.due == civil_to_days(2027, 4, 30));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Tax return due:apr 30", &it, msg, sizeof msg), 0);
+    CHECK_EQ(it.due, civil_to_days(2027, 4, 30));        /* April is over */
+    quick_item_free(&it);
+    CHECK_EQ(parse("Invoice due:fri", &it, msg, sizeof msg), 0);
+    CHECK_EQ(it.due, civil_to_days(2026, 10, 30));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Invoice due:dec 10 2", &it, msg, sizeof msg), 0);   /* a lone 2 is no year */
+    CHECK(!strcmp(it.title, "Invoice 2") && it.due == civil_to_days(2026, 12, 10));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Call bank due:fri Simon", &it, msg, sizeof msg), 0);
+    CHECK(!strcmp(it.title, "Call bank Simon") && it.due == civil_to_days(2026, 10, 30));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Water plants every mon until dec 20", &it, msg, sizeof msg), 0);
+    CHECK(it.rep.freq == REP_WEEKLY && it.rep.until == civil_to_days(2026, 12, 20));
+    CHECK(!strcmp(it.title, "Water plants"));
+    quick_item_free(&it);
+    CHECK_EQ(parse("Course every wed until 15.1. #study", &it, msg, sizeof msg), 0);
+    CHECK(it.rep.until == civil_to_days(2027, 1, 15) && !strcmp(it.tags, "study"));
     quick_item_free(&it);
 }
 
@@ -239,6 +314,7 @@ int main(void)
     test_repeats();
     test_ambiguity();
     test_ranges();
+    test_ahead();
     test_errors();
     CHECK_DONE("quick");
 }

@@ -166,7 +166,10 @@ static int parse_relative(const char *tok, daynum_t today, daynum_t *out, char *
     }
 }
 
-static int parse_single(const char *tok, daynum_t today, daynum_t *out, char *err, size_t errlen)
+/* *roll, for datejump_parse_ahead: how the date moves on when it lies in the past.
+ * 'w' a weekday of this week, 'm' a day of this month, 'y' a day or month of this
+ * year; 0 for everything said in full or relative to today. */
+static int parse_single(const char *tok, daynum_t today, daynum_t *out, char *err, size_t errlen, char *roll)
 {
     civil_t now = days_to_civil(today);
     int parts[3], n, v;
@@ -195,23 +198,26 @@ static int parse_single(const char *tok, daynum_t today, daynum_t *out, char *er
     if (strchr(tok, '.')) {                       /* European D.M[.Y][.] */
         n = split_num(tok, '.', parts);
         if (n == 3) return make(out, full_year(parts[2]), parts[1], parts[0], err, errlen);
-        if (n == 2) return make(out, now.y, parts[1], parts[0], err, errlen);
+        if (n == 2) { *roll = 'y'; return make(out, now.y, parts[1], parts[0], err, errlen); }
         return fail(err, errlen, "expected D.M. or D.M.YYYY");
     }
     if (strchr(tok, '/')) {                       /* US M/D[/Y] */
         n = split_num(tok, '/', parts);
         if (n == 3) return make(out, full_year(parts[2]), parts[0], parts[1], err, errlen);
-        if (n == 2) return make(out, now.y, parts[0], parts[1], err, errlen);
+        if (n == 2) { *roll = 'y'; return make(out, now.y, parts[0], parts[1], err, errlen); }
         return fail(err, errlen, "expected M/D or M/D/YYYY");
     }
     if (parse_uint(tok, &v)) {
-        if (v >= 1 && v <= 31) return make(out, now.y, now.m, v, err, errlen);
+        if (v >= 1 && v <= 31) { *roll = 'm'; return make(out, now.y, now.m, v, err, errlen); }
         if (v >= 1000) return make(out, v, 1, 1, err, errlen);
         return fail(err, errlen, "a bare number is a day of this month (1-31) or a year");
     }
-    if ((v = datejump_month_from_name(tok)) != 0)
+    if ((v = datejump_month_from_name(tok)) != 0) {
+        *roll = 'y';
         return make(out, now.y, v, 1, err, errlen);
+    }
     if ((v = datejump_weekday_from_name(tok)) >= 0) {
+        *roll = 'w';
         *out = civil_week_monday(today) + v;
         return 0;
     }
@@ -230,7 +236,7 @@ static int parse_shift(const char *what, int dir, daynum_t today, daynum_t *out,
 }
 
 /* month-name and day in either order, optional year */
-static int parse_month_day(const toks_t *t, daynum_t today, daynum_t *out, char *err, size_t errlen)
+static int parse_month_day(const toks_t *t, daynum_t today, daynum_t *out, char *err, size_t errlen, char *roll)
 {
     civil_t now = days_to_civil(today);
     int m = 0, d = 0, y = now.y, v;
@@ -249,13 +255,14 @@ static int parse_month_day(const toks_t *t, daynum_t today, daynum_t *out, char 
     if (t->n == 3) {
         if (!parse_uint(t->tok[2], &v)) return fail(err, errlen, "expected a year");
         y = full_year(v);
-    }
+    } else *roll = 'y';
     return make(out, y, m, d, err, errlen);
 }
 
-int datejump_parse(const char *text, daynum_t today, daynum_t *out, char *err, size_t errlen)
+static int parse_any(const char *text, daynum_t today, daynum_t *out, char *err, size_t errlen, char *roll)
 {
     toks_t t;
+    *roll = 0;
     if (!text) return fail(err, errlen, "empty");
     tokenize(text, &t);
     if (t.n == 0) return fail(err, errlen, "empty");
@@ -266,7 +273,7 @@ int datejump_parse(const char *text, daynum_t today, daynum_t *out, char *err, s
     }
 
     if (t.n == 1)
-        return parse_single(t.tok[0], today, out, err, errlen);
+        return parse_single(t.tok[0], today, out, err, errlen, roll);
 
     if (t.n == 2) {
         if (!strcmp(t.tok[0], "next")) return parse_shift(t.tok[1], +1, today, out, err, errlen);
@@ -275,11 +282,37 @@ int datejump_parse(const char *text, daynum_t today, daynum_t *out, char *err, s
         int wy, ww, y;
         if (parse_week_token(t.tok[0], &wy, &ww) && wy == 0 && parse_uint(t.tok[1], &y))
             return week_monday_checked(full_year(y), ww, out, err, errlen);
-        return parse_month_day(&t, today, out, err, errlen);
+        return parse_month_day(&t, today, out, err, errlen, roll);
     }
 
     if (t.n == 3)
-        return parse_month_day(&t, today, out, err, errlen);
+        return parse_month_day(&t, today, out, err, errlen, roll);
 
     return fail(err, errlen, "too many words");
+}
+
+int datejump_parse(const char *text, daynum_t today, daynum_t *out, char *err, size_t errlen)
+{
+    char roll;
+    return parse_any(text, today, out, err, errlen, &roll);
+}
+
+int datejump_parse_ahead(const char *text, daynum_t today, daynum_t *out, char *err, size_t errlen)
+{
+    char roll;
+    int rc = parse_any(text, today, out, err, errlen, &roll);
+    if (rc != 0 || *out >= today || !roll) return rc;
+    civil_t c = days_to_civil(*out);
+    if (roll == 'w') { *out += 7; return 0; }
+    if (roll == 'm') {                              /* the next month that has that day */
+        for (int k = 1; k <= 12; k++) {
+            int y = c.y + (c.m - 1 + k) / 12, m = (c.m - 1 + k) % 12 + 1;
+            if (civil_valid(y, m, c.d)) { *out = civil_to_days(y, m, c.d); return 0; }
+        }
+    }
+    if (roll == 'y') {                              /* next year; 29 Feb waits for a leap year */
+        for (int k = 1; k <= 8; k++)
+            if (civil_valid(c.y + k, c.m, c.d)) { *out = civil_to_days(c.y + k, c.m, c.d); return 0; }
+    }
+    return 0;
 }

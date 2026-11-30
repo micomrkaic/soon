@@ -46,6 +46,15 @@
 int datejump_parse(const char *text, daynum_t today, daynum_t *out,
                    char *err, size_t errlen);
 
+/* The same, for capturing something that is still to happen: a date given
+ * without its year, month or week that has already passed this time round
+ * moves on to the next one. On Saturday 31 Oct "fri" is 6 Nov, "sep 14" and
+ * "14.9." are 14 Sep next year, "15" is 15 Nov. Dates said in full or
+ * relative to today (2026-09-14, last fri, yesterday, -3d, bom) stay as they
+ * are; today itself is never moved. */
+int datejump_parse_ahead(const char *text, daynum_t today, daynum_t *out,
+                         char *err, size_t errlen);
+
 /* Name lookup helpers shared with the item editor. Prefix match; return 0 / -1 on miss. */
 int datejump_month_from_name(const char *tok);    /* 1..12 or 0 */
 int datejump_weekday_from_name(const char *tok);  /* 0..6 (Mon..Sun) or -1 */

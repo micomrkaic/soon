@@ -107,7 +107,12 @@ shell:
 Bare words become the title; everything else is recognized in any order:
 a time (`14:30`, `9:30-9:45`) makes the line an event, otherwise it is a
 todo; a date is anything the `g` command understands (`thu`, `tomorrow`,
-`5.11.`, `sep 14`, `next fri`, `eom`); `due:DATE` sets a todo deadline;
+`5.11.`, `sep 14`, `next fri`, `eom`), always looking ahead: a date given
+without its year that has passed is the next one, so `fri` on a Saturday is
+next Friday and `sep 14` in October is next year's (`2026-09-14`,
+`last fri` and `yesterday` stay as written); `due:DATE` sets a todo
+deadline, and takes a date of several words (`due:dec 10`, `due:10 dec
+2027`), as does `until`;
 `#tag`, `@place` (or `@"Duluth GA"`), `&who`, `!1`-`!5` priority, `+45m`
 duration, `*` for an all-day event, and a trailing `every ...` repeat
 (`every mon wed`, `every weekdays`, `every 2 weeks until 20.12`,
